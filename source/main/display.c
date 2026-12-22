@@ -77,8 +77,8 @@ limitations under the License.
 #include "LP5562.h"
 #include "tonex_params.h"
 #include "platform_common.h"
-#if CONFIG_TONEX_CONTROLLER_TUBES_UI
-    #include "ui_tubes/ui_tubes.h"
+#if CONFIG_TONEX_CONTROLLER_ROOM_UI
+    #include "ui_room/ui_room.h"
 #endif
 
 static const char *TAG = "app_display";
@@ -586,8 +586,8 @@ void action_show_settings_page(lv_event_t * e)
         case AMP_MODELLER_TONEX_PLUG:
         default:
         {
-#if CONFIG_TONEX_CONTROLLER_TUBES_UI
-            ui_tubes_show_pages();
+#if CONFIG_TONEX_CONTROLLER_ROOM_UI
+            ui_room_show_pages();
 #else
             lv_scr_load_anim(objects.settings, LV_SCR_LOAD_ANIM_FADE_IN, 0, 0, false);
 #endif
@@ -621,8 +621,8 @@ void action_enable_skin_edit(lv_event_t * e)
     lv_obj_add_flag(objects.ui_bpm_value_label, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(objects.ui_bpm_indicator, LV_OBJ_FLAG_HIDDEN);
 
-#if CONFIG_TONEX_CONTROLLER_TUBES_UI
-    ui_tubes_set_edit_mode(1);
+#if CONFIG_TONEX_CONTROLLER_ROOM_UI
+    ui_room_set_edit_mode(1);
 #endif
 }
 
@@ -658,8 +658,8 @@ void action_save_skin_edit(lv_event_t * e)
     }
 #endif    
 
-#if CONFIG_TONEX_CONTROLLER_TUBES_UI
-    ui_tubes_set_edit_mode(0);
+#if CONFIG_TONEX_CONTROLLER_ROOM_UI
+    ui_room_set_edit_mode(0);
 #endif
 }
 
@@ -1504,8 +1504,8 @@ static  __attribute__((unused)) uint8_t update_ui_element(tUIUpdate* update)
 #if CONFIG_TONEX_CONTROLLER_DISPLAY_FULL_UI            
             updateIconOrder();
 #endif
-#if CONFIG_TONEX_CONTROLLER_TUBES_UI
-            ui_tubes_refresh();
+#if CONFIG_TONEX_CONTROLLER_ROOM_UI
+            ui_room_refresh();
 #endif              
         } break;
 
@@ -1670,6 +1670,9 @@ static  __attribute__((unused)) uint8_t update_ui_element(tUIUpdate* update)
             }
             else if (element_1 == objects.ui_skin_image)
             {
+#if CONFIG_TONEX_CONTROLLER_ROOM_UI
+                ui_room_set_skin(update->Value);
+#endif
                 // is the skin image different from what we have loaded?
                 if (update->Value != current_skin_image)
                 {
@@ -1709,10 +1712,10 @@ static  __attribute__((unused)) uint8_t update_ui_element(tUIUpdate* update)
 
         case UI_ACTION_SET_LABEL_TEXT:
         {
-#if CONFIG_TONEX_CONTROLLER_TUBES_UI
+#if CONFIG_TONEX_CONTROLLER_ROOM_UI
             if (element_1 == objects.ui_preset_heading_label)
             {
-                ui_tubes_set_preset_text(update->Text);
+                ui_room_set_preset_text(update->Text);
             }
             else
             {
@@ -2084,8 +2087,8 @@ void display_init(i2c_master_bus_handle_t bus_handle, SemaphoreHandle_t I2CMutex
     ESP_LOGI(TAG, "Init UI");
     ui_init();
 
-#if CONFIG_TONEX_CONTROLLER_TUBES_UI
-    ui_tubes_init();
+#if CONFIG_TONEX_CONTROLLER_ROOM_UI
+    ui_room_init();
 #endif
 
     // init mem

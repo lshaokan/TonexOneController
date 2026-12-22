@@ -1,7 +1,7 @@
 /*
- "Tubes" look for the 800x480 displays.
+ "Room" look for the 800x480 displays.
 
- High contrast main screen plus effect pages where every control moves in
+ Amps in rooms with moving light, plus effect pages where every control moves in
  steps using large arrow buttons, instead of free-running sliders.
 
  Licensed under the Apache License, Version 2.0 (the "License");
@@ -17,8 +17,8 @@
  limitations under the License.
 */
 
-#ifndef _UI_TUBES_H
-#define _UI_TUBES_H
+#ifndef _UI_ROOM_H
+#define _UI_ROOM_H
 
 #ifdef __cplusplus
 extern "C" {
@@ -27,38 +27,41 @@ extern "C" {
 #include <stdint.h>
 #include "lvgl.h"
 
-enum TubesPages
+enum RoomPages
 {
-    TUBES_PAGE_GATE,
-    TUBES_PAGE_COMP,
-    TUBES_PAGE_AMP,
-    TUBES_PAGE_EQ,
-    TUBES_PAGE_MOD,
-    TUBES_PAGE_DELAY,
-    TUBES_PAGE_REVERB,
-    TUBES_PAGE_GLOBAL,
-    TUBES_PAGE_LAST
+    ROOM_PAGE_GATE,
+    ROOM_PAGE_COMP,
+    ROOM_PAGE_AMP,
+    ROOM_PAGE_EQ,
+    ROOM_PAGE_MOD,
+    ROOM_PAGE_DELAY,
+    ROOM_PAGE_REVERB,
+    ROOM_PAGE_GLOBAL,
+    ROOM_PAGE_LAST
 };
 
 // All of these must be called with the LVGL lock held (i.e. from the display task)
 
 // restyle the main screen and create the effect pages. Call once, after ui_init()
-void ui_tubes_init(void);
+void ui_room_init(void);
 
 // copy the current Tonex parameter values to the screen
-void ui_tubes_refresh(void);
+void ui_room_refresh(void);
 
 // show the effect pages, on the page last used
-void ui_tubes_show_pages(void);
+void ui_room_show_pages(void);
 
 // show the effect pages, on a specific page
-void ui_tubes_open_page(uint8_t page);
+void ui_room_open_page(uint8_t page);
 
 // set the preset name. Text is "<number>: <name>"
-void ui_tubes_set_preset_text(const char* text);
+void ui_room_set_preset_text(const char* text);
+
+// set the skin of the current preset, one of the SKIN values in control.h
+void ui_room_set_skin(uint16_t index);
 
 // enter or leave the edit mode for the amp picture and description
-void ui_tubes_set_edit_mode(uint8_t enable);
+void ui_room_set_edit_mode(uint8_t enable);
 
 #ifdef __cplusplus
 } /*extern "C"*/

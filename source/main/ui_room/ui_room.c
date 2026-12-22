@@ -1,5 +1,5 @@
 /*
- "Tubes" look for the 800x480 displays.
+ "Room" look for the 800x480 displays.
 
  Licensed under the Apache License, Version 2.0 (the "License");
  you may not use this file except in compliance with the License.
@@ -18,9 +18,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <stdatomic.h>
 #include "sdkconfig.h"
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_partition.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "lvgl.h"
 #include "ui.h"
 #include "actions.h"
@@ -30,76 +34,86 @@
 #include "tonex_params.h"
 #include "nvs.h"
 #include "src/extra/libs/sjpg/tjpgd.h"
-#include "ui_tubes.h"
+#include "ui_room.h"
 
-static const char *TAG = "app_ui_tubes";
+static const char *TAG = "app_ui_room";
 
-LV_FONT_DECLARE(ui_font_tubes_22);
-LV_FONT_DECLARE(ui_font_tubes_26);
-LV_FONT_DECLARE(ui_font_tubes_34);
-LV_FONT_DECLARE(ui_font_tubes_46);
-LV_FONT_DECLARE(ui_font_tubes_52);
-LV_FONT_DECLARE(ui_font_tubes_64);
-LV_FONT_DECLARE(ui_font_tubes_82);
+LV_FONT_DECLARE(ui_font_room_22);
+LV_FONT_DECLARE(ui_font_room_26);
+LV_FONT_DECLARE(ui_font_room_34);
+LV_FONT_DECLARE(ui_font_room_42);
+LV_FONT_DECLARE(ui_font_room_54);
+LV_FONT_DECLARE(ui_font_room_68);
 
-// pictures, embedded by CMakeLists.txt
-#define EMBEDDED(name)  extern const uint8_t name##_start[] asm("_binary_" #name "_jpg_start"); \
-                        extern const uint8_t name##_end[] asm("_binary_" #name "_jpg_end")
-EMBEDDED(five_off);
-EMBEDDED(five_on);
-EMBEDDED(amp_off);
-EMBEDDED(amp_on);
-EMBEDDED(bar_off);
-EMBEDDED(bar_on);
+// the rooms follow the skins in the skins partition. See source/skin_images/rooms
+#define SKIN_PARTITION_TYPE 0x40
+#define SKIN_PARTITION_NAME "skins"
+#define ROOM_FIRST_ENTRY    60
 
 // layout
 #define SCREEN_W            800
 #define SCREEN_H            480
 #define SIDE_BTN_W          92
-#define SCENE_Y             150
-#define SCENE_H             254
-#define SHELF_Y             376     // where the amp picture stands
+#define SCENE_H             404
+#define SCENE_TAP_Y         170     // a tap below this changes the room
+#define FLOOR_Y             376     // where the amp picture stands
+#define SHADOW_INSET        10
+#define SHADOW_ROWS         12      // the part of a skin that is close to the floor
 #define TOP_LINE_H          46
+#define SIDE_BTN_H          104
 #define TUNER_ZOOM          160     // of 256
 #define NAME_W              612
-#define NAME_CENTER_Y       82
+#define NAME_CENTER_Y       86
 #define TILES_H             76
 #define KEYBOARD_H          290
 #define HEADER_H            56
 #define COL_W               160
-#define BAR_Y               120     // tube picture on the effect pages
-#define BAR_H               220
-#define BAR_ROD_X1          73      // the glowing rod, inside the tube picture
-#define BAR_ROD_X2          87
-#define BAR_ROD_BOTTOM      182.0f
-#define BAR_ROD_STEP        15.8f
-#define BAR_HALO_FADE       70
+#define BAR_Y               140     // the bars on the effect pages
+#define BAR_H               200
+#define BAR_W               10
+#define BAR_BOTTOM          186
+#define BAR_STEP            18.0f
 #define NUM_ROWS            5
 #define NUM_TILES           8
-#define NUM_FOOTER_BTNS     3
-#define GLOW_BLOCKS         8
+#define NUM_FOOTER_BTNS     4
+#define LIGHT_BLOCKS        8
 #define NUM_STATUS          3
 #define MAX_DOTS            6
 
+// background of the effect pages
+#define BACKDROP_SCALE      8
+#define BACKDROP_W          (SCREEN_W / BACKDROP_SCALE)
+#define BACKDROP_H          (SCREEN_H / BACKDROP_SCALE)
+#define BACKDROP_SIZE       (BACKDROP_W * BACKDROP_H * 3)
+#define BACKDROP_BLUR       3
+#define BACKDROP_LIGHT      45      // percent
+
 // colours
 #define COL_BLACK           lv_color_hex(0x000000)
-#define COL_WHITE           lv_color_hex(0xF5EFE8)
-#define COL_PANEL           lv_color_hex(0x1C1B1D)
-#define COL_PRESSED         lv_color_hex(0x4A4440)
-#define COL_TEXT_DIM        lv_color_hex(0xC6BDB3)
-#define COL_TEXT_OFF        lv_color_hex(0x8E877F)
-#define COL_BAR_OFF         lv_color_hex(0x2E2B29)
-#define COL_GLOW            lv_color_hex(0xFF9A56)
-#define COL_DARK_TEXT       lv_color_hex(0x241004)
+#define COL_WHITE           lv_color_hex(0xF4F1EC)
+#define COL_PANEL           lv_color_hex(0x1C1B1A)
+#define COL_TEXT_DIM        lv_color_hex(0xD0CAC0)
+#define COL_TEXT_OFF        lv_color_hex(0x8F8C86)
+#define COL_ICON_OFF        lv_color_hex(0x5E5A54)
+#define COL_LIGHT           lv_color_hex(0xF3D9AE)
+#define COL_DARK_TEXT       lv_color_hex(0x241A0C)
+#define COL_GLASS           lv_color_hex(0xFFD4FF)  // see-through parts. Less green, as mixing in 16 bit colour adds some
+#define OPA_BUTTON          40
+#define OPA_TRACK           42
+#define OPA_PRESSED         77
 
 // timing
 #define SEND_DELAY_MS       200     // wait for button presses to settle before sending to the pedal
 #define SYNC_PERIOD_MS      250     // how often to check for values changed elsewhere (MIDI, web, footswitch)
 #define HOLD_MS             800     // ignore the stored value for this long after sending a new one
-#define GLOW_PERIOD_MS      50      // how often the glow is updated
-#define GLOW_DIP_MS         180     // the tubes go dark, then warm up, when the preset changes
-#define GLOW_WARM_MS        1100
-#define GLOW_MAX            32
+#define LIGHT_PERIOD_MS     33      // how often the light is updated
+#define LIGHT_MAX           32
+#define LIGHT_WARM_MS       1200    // the light comes up after the preset changes
+#define LIGHT_CYCLE_BEATS   8       // the light rises and falls once in this many beats
+#define SCENE_LEAVE_MS      200     // fade between rooms
+#define SCENE_ARRIVE_MS     500
+#define SCENE_SETTLE_MS     120
+#define ROOM_SAVE_MS        2000
 #define SLIDE_MS            320     // the preset name slides in
 #define SLIDE_DISTANCE      60
 #define FILL_PERIOD_MS      33
@@ -107,8 +121,12 @@ EMBEDDED(bar_on);
 #define FAST_REPEATS        8       // when a button is held for this many repeats, unit controls speed up
 
 // settings kept by this screen
-#define NVS_NAMESPACE       "ui_tubes"
-#define NVS_SCENE           "scene"
+#define NVS_NAMESPACE       "ui_room"
+#define NVS_ROOMS           "rooms"
+
+// loads the pictures. Not urgent, so below everything else
+#define LOADER_STACK_SIZE   4096
+#define LOADER_PRIORITY     (tskIDLE_PRIORITY + 1)
 
 #define STEP_TOLERANCE      0.05f   // closer than this to a step counts as being on it
 #define PARAM_NONE          0xFFFF
@@ -140,7 +158,8 @@ typedef struct
 typedef struct
 {
     uint16_t param;
-    uint8_t is_choice;      // a choice between two texts, rather than on and off
+    uint8_t is_choice;      // one of a pair. Pressing it sets its value, rather than switching on and off
+    uint8_t value;
     const char* text_on;
     const char* text_off;
 } FooterDef;
@@ -173,7 +192,7 @@ typedef struct
 {
     lv_obj_t* btn;
     lv_obj_t* name;
-    lv_obj_t* bar;
+    lv_obj_t* dot;
 } TileWidget;
 
 typedef enum
@@ -197,22 +216,22 @@ typedef struct
 
 static const TileDef tile_defs[NUM_TILES] =
 {
-    {"Gate",   TUBES_PAGE_GATE,   TONEX_PARAM_NOISE_GATE_ENABLE},
-    {"Comp",   TUBES_PAGE_COMP,   TONEX_PARAM_COMP_ENABLE},
-    {"Amp",    TUBES_PAGE_AMP,    TONEX_PARAM_MODEL_AMP_ENABLE},
-    {"Cab",    TUBES_PAGE_AMP,    TONEX_PARAM_CABINET_TYPE},
-    {"EQ",     TUBES_PAGE_EQ,     PARAM_NONE},
-    {"Mod",    TUBES_PAGE_MOD,    TONEX_PARAM_MODULATION_ENABLE},
-    {"Delay",  TUBES_PAGE_DELAY,  TONEX_PARAM_DELAY_ENABLE},
-    {"Reverb", TUBES_PAGE_REVERB, TONEX_PARAM_REVERB_ENABLE},
+    {"Gate",   ROOM_PAGE_GATE,   TONEX_PARAM_NOISE_GATE_ENABLE},
+    {"Comp",   ROOM_PAGE_COMP,   TONEX_PARAM_COMP_ENABLE},
+    {"Amp",    ROOM_PAGE_AMP,    TONEX_PARAM_MODEL_AMP_ENABLE},
+    {"Cab",    ROOM_PAGE_AMP,    TONEX_PARAM_CABINET_TYPE},
+    {"EQ",     ROOM_PAGE_EQ,     PARAM_NONE},
+    {"Mod",    ROOM_PAGE_MOD,    TONEX_PARAM_MODULATION_ENABLE},
+    {"Delay",  ROOM_PAGE_DELAY,  TONEX_PARAM_DELAY_ENABLE},
+    {"Reverb", ROOM_PAGE_REVERB, TONEX_PARAM_REVERB_ENABLE},
 };
 
-static const char* const page_names[TUBES_PAGE_LAST] = {"Gate", "Comp", "Amp", "EQ", "Mod", "Delay", "Reverb", "Global"};
+static const char* const page_names[ROOM_PAGE_LAST] = {"Gate", "Comp", "Amp", "EQ", "Mod", "Delay", "Reverb", "Global"};
 
 static const char* const mod_names[] = {"Chorus", "Tremolo", "Phaser", "Flanger", "Rotary"};
 static const char* const delay_names[] = {"Digital", "Tape"};
 static const char* const reverb_names[] = {"Spring 1", "Spring 2", "Spring 3", "Spring 4", "Room", "Plate"};
-static const char* const cab_names[] = {"Tone Model", "VIR", "Off"};
+static const char* const cab_names[] = {"Tone\nModel", "VIR", "Off"};
 static const char* const off_on_names[] = {"Off", "On"};
 static const char* const time_names[] = {"1/32", "1/32 D", "1/32 T", "1/16", "1/16 D", "1/16 T", "1/8", "1/8 D", "1/8 T",
                                          "1/4", "1/4 D", "1/4 T", "1/2", "1/2 D", "1/2 T", "1/1", "1/1 D", "1/1 T"};
@@ -232,17 +251,44 @@ static const float steps_predelay[] = {0, 10, 20, 35, 50, 75, 100, 150, 250, 350
 
 typedef enum
 {
-    SCENE_AMP,              // amp picture, with tubes on both sides
-    SCENE_TUBES             // tubes only
-} SceneId;
+    ROOM_PRACTICE,          // lamp on a table
+    ROOM_DAYLIGHT,          // sun through a window
+    ROOM_STUDIO,            // dark curtain
+    ROOM_WOOD,              // wooden wall
+    ROOM_LAST
+} RoomId;
 
-typedef struct
+// amps that were photographed in the rooms. All other skins are drawn over an empty room
+typedef enum
 {
-    lv_coord_t w;
-    lv_coord_t h;
-    uint16_t* off;          // RGB565, unlit
-    uint16_t* on;           // RGB565, lit
-} GlowPicture;
+    ROOM_AMP_NONE,
+    ROOM_AMP_CHIMERA,
+    ROOM_AMP_D25_SILVER,
+    ROOM_AMP_D25_BLACK,
+    ROOM_AMP_D40,
+    ROOM_AMP_HC30,
+    ROOM_AMP_LAST
+} RoomAmp;
+
+#define ROOM_AUTO       0xFF
+#define PICTURE_NONE    0xFF
+
+typedef enum
+{
+    SCENE_SHOWN,
+    SCENE_LEAVING,
+    SCENE_LOADING,
+    SCENE_ARRIVING
+} SceneState;
+
+enum LoaderStates
+{
+    LOADER_IDLE,
+    LOADER_BUSY,
+    LOADER_DONE
+};
+
+static const uint8_t bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
 
 // main screen
 static TileWidget tiles[NUM_TILES];
@@ -252,24 +298,49 @@ static lv_obj_t* no_pedal_label;
 static lv_obj_t* status_labels[NUM_STATUS];
 static lv_obj_t* edit_panel;
 static lv_obj_t* scene;
-static GlowPicture scene_picture = {.w = SCREEN_W, .h = SCENE_H};
-static GlowPicture bar_picture = {.w = COL_W, .h = BAR_H};
-static lv_area_t glow_areas[GLOW_BLOCKS];       // parts of the scene that change with the glow
-static uint8_t glow_area_count = 0;
-static uint8_t scene_id = SCENE_AMP;
-static uint8_t saved_scene_id = SCENE_AMP;
-static uint8_t glow_level = 0;
-static uint32_t preset_change_tick;
-static uint8_t preset_changed = 0;
+static lv_obj_t* skin_shadow;
+
+// the room, as two RGB565 pictures: light low and light up
+static uint16_t* scene_low;
+static uint16_t* scene_full;
+static lv_area_t light_areas[LIGHT_BLOCKS];     // parts of the scene that change with the light
+static uint8_t light_area_count = 0;
+static uint8_t low_level = 0;
+static uint8_t full_level = 0;
+static SceneState scene_state = SCENE_LOADING;
+static uint32_t state_start;
+static float state_dim = 0.0f;
+static float scene_dim = 0.0f;                  // 0 is black
+static uint8_t shown_picture = PICTURE_NONE;
+static uint8_t has_picture = 0;
+static uint8_t warming = 0;
+static uint32_t warm_start;
+static uint8_t preset_rooms[MAX_SUPPORTED_PRESETS];
+static uint16_t skin_index = 0;
+static uint8_t skin_changed = 0;
+static lv_timer_t* save_timer;
+
+// background of the effect pages, 8 bits per colour
+static uint8_t* backdrop;
+static uint8_t* backdrop_next;
+
+// loader task
+static TaskHandle_t loader_handle;
+static atomic_uchar loader_state = LOADER_IDLE;
+static atomic_uchar loader_cancel = 0;
+static uint8_t loader_picture;
+static uint8_t loader_result;
+
 static int preset_number = 0;
 static uint8_t edit_mode = 0;
 
 // effect pages
 static lv_obj_t* page_screen;
+static lv_obj_t* page_backdrop;
 static lv_obj_t* page_title;
 static RowWidget rows[NUM_ROWS];
 static FooterWidget footer[NUM_FOOTER_BTNS];
-static uint8_t current_page = TUBES_PAGE_EQ;
+static uint8_t current_page = ROOM_PAGE_EQ;
 
 // exact value entry
 static lv_obj_t* entry_panel;
@@ -316,13 +387,14 @@ static lv_obj_t* make_label(lv_obj_t* parent, const lv_font_t* font, lv_color_t 
     return label;
 }
 
-static lv_obj_t* make_button(lv_obj_t* parent, lv_coord_t x, lv_coord_t y, lv_coord_t w, lv_coord_t h, lv_color_t color)
+// Buttons are see-through, over the room
+static lv_obj_t* make_button(lv_obj_t* parent, lv_coord_t x, lv_coord_t y, lv_coord_t w, lv_coord_t h, lv_opa_t opa)
 {
     lv_obj_t* btn = make_box(parent, x, y, w, h);
     lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(btn, color, 0);
-    lv_obj_set_style_bg_color(btn, COL_PRESSED, LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(btn, COL_GLASS, 0);
+    lv_obj_set_style_bg_opa(btn, opa, 0);
+    lv_obj_set_style_bg_opa(btn, OPA_PRESSED, LV_STATE_PRESSED);
     return btn;
 }
 
@@ -347,11 +419,12 @@ static void set_text(lv_obj_t* label, const char* text)
     }
 }
 
-static void set_bg(lv_obj_t* obj, lv_color_t color)
+static void set_lit(lv_obj_t* btn, lv_obj_t* label, uint8_t lit)
 {
-    if (lv_obj_get_style_bg_color(obj, LV_PART_MAIN).full != color.full)
+    if (lv_obj_has_state(btn, LV_STATE_CHECKED) != lit)
     {
-        lv_obj_set_style_bg_color(obj, color, 0);
+        lit ? lv_obj_add_state(btn, LV_STATE_CHECKED) : lv_obj_clear_state(btn, LV_STATE_CHECKED);
+        lv_obj_set_style_text_color(label, lit ? COL_DARK_TEXT : COL_TEXT_DIM, 0);
     }
 }
 
@@ -372,7 +445,7 @@ static uint8_t was_swipe(void)
 
 /****************************************************************************
 * NAME:        
-* DESCRIPTION: Decode an embedded JPEG to RGB565
+* DESCRIPTION: Decode a JPEG to RGB565
 * PARAMETERS:  
 * RETURN:      
 * NOTES:       Dithered, as the dark fades would show bands in 16 bit colour
@@ -382,8 +455,6 @@ typedef struct
     const uint8_t* data;
     size_t remaining;
     uint16_t* dest;
-    lv_coord_t w;
-    lv_coord_t h;
 } JpegContext;
 
 static size_t jpeg_input(JDEC* jd, uint8_t* buffer, size_t len)
@@ -405,7 +476,6 @@ static size_t jpeg_input(JDEC* jd, uint8_t* buffer, size_t len)
 
 static int jpeg_output(JDEC* jd, void* bitmap, JRECT* rect)
 {
-    static const uint8_t bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
     JpegContext* ctx = (JpegContext*)jd->device;
     const uint8_t* src = (const uint8_t*)bitmap;
 
@@ -413,30 +483,32 @@ static int jpeg_output(JDEC* jd, void* bitmap, JRECT* rect)
     {
         for (int x = rect->left; x <= rect->right; x++, src += 3)
         {
-            if ((x < ctx->w) && (y < ctx->h))
+            if ((x < SCREEN_W) && (y < SCENE_H))
             {
                 uint8_t dither = bayer[y & 3][x & 3];
                 uint16_t red = LV_MIN(src[0] + (dither >> 1), 255) >> 3;
                 uint16_t green = LV_MIN(src[1] + (dither >> 2), 255) >> 2;
                 uint16_t blue = LV_MIN(src[2] + (dither >> 1), 255) >> 3;
-                ctx->dest[(y * ctx->w) + x] = (red << 11) | (green << 5) | blue;
+                ctx->dest[(y * SCREEN_W) + x] = (red << 11) | (green << 5) | blue;
             }
         }
     }
-    return 1;
+
+    // give up early if another picture is wanted by now
+    return !atomic_load(&loader_cancel);
 }
 
-static void decode_jpeg(uint16_t* dest, lv_coord_t w, lv_coord_t h, const uint8_t* start, const uint8_t* end)
+static uint8_t decode_jpeg(uint16_t* dest, const uint8_t* data, size_t length)
 {
     const size_t work_size = 4096;
-    JpegContext ctx = {.data = start, .remaining = end - start, .dest = dest, .w = w, .h = h};
+    JpegContext ctx = {.data = data, .remaining = length, .dest = dest};
     JDEC decoder;
     void* work = malloc(work_size);
 
     if (work == NULL)
     {
         ESP_LOGE(TAG, "No memory to decode picture");
-        return;
+        return 0;
     }
 
     JRESULT res = jd_prepare(&decoder, jpeg_input, work, work_size, &ctx);
@@ -444,156 +516,271 @@ static void decode_jpeg(uint16_t* dest, lv_coord_t w, lv_coord_t h, const uint8_
     {
         res = jd_decomp(&decoder, jpeg_output, 0);
     }
-    if (res != JDR_OK)
+    if ((res != JDR_OK) && (res != JDR_INTR))
     {
         ESP_LOGE(TAG, "Picture decode failed: %d", (int)res);
     }
     free(work);
+    return res == JDR_OK;
 }
 
-static void load_picture(GlowPicture* picture, const uint8_t* off_start, const uint8_t* off_end, const uint8_t* on_start, const uint8_t* on_end)
+/****************************************************************************
+* NAME:        
+* DESCRIPTION: Load a room from the skins partition
+* PARAMETERS:  
+* RETURN:      1 if loaded
+* NOTES:       Each entry has the length of the first picture (4 bytes), then
+*              the room with its light low, then with its light up. Both JPEG.
+*****************************************************************************/
+static uint8_t load_room(uint8_t picture)
 {
-    if (picture->off == NULL)
-    {
-        // both halves in one block. Large, so this comes from PSRAM
-        size_t pixels = (size_t)picture->w * picture->h;
-        picture->off = calloc(pixels * 2, sizeof(uint16_t));
+    const esp_partition_t* partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, SKIN_PARTITION_TYPE, SKIN_PARTITION_NAME);
+    uint32_t entry[2];      // offset, length
+    const void* map;
+    esp_partition_mmap_handle_t handle;
+    uint8_t result = 0;
 
-        if (picture->off == NULL)
-        {
-            // everything still works, on a plain black background
-            ESP_LOGE(TAG, "No memory for picture");
-            return;
-        }
-        picture->on = picture->off + pixels;
+    if ((partition == NULL) || (esp_partition_read(partition, (ROOM_FIRST_ENTRY + picture) * sizeof(entry), entry, sizeof(entry)) != ESP_OK))
+    {
+        ESP_LOGE(TAG, "Could not read skins partition");
+        return 0;
     }
 
-    decode_jpeg(picture->off, picture->w, picture->h, off_start, off_end);
-    decode_jpeg(picture->on, picture->w, picture->h, on_start, on_end);
+    // the partition may hold an older set of pictures, without rooms
+    if ((entry[1] <= sizeof(uint32_t)) || (entry[0] > partition->size) || (entry[1] > (partition->size - entry[0])))
+    {
+        ESP_LOGW(TAG, "No picture for room %d", (int)picture);
+        return 0;
+    }
+
+    if (esp_partition_mmap(partition, entry[0], entry[1], ESP_PARTITION_MMAP_DATA, &map, &handle) != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Could not map room %d", (int)picture);
+        return 0;
+    }
+
+    const uint8_t* data = (const uint8_t*)map + sizeof(uint32_t);
+    uint32_t total = entry[1] - sizeof(uint32_t);
+    uint32_t low_length;
+    memcpy(&low_length, map, sizeof(low_length));
+
+    if (low_length < total)
+    {
+        result = decode_jpeg(scene_low, data, low_length) && decode_jpeg(scene_full, data + low_length, total - low_length);
+    }
+
+    esp_partition_munmap(handle);
+    return result;
 }
 
-// Only the parts of the scene that light up are redrawn as the glow changes
+/****************************************************************************
+* NAME:        
+* DESCRIPTION: Find the parts of the scene that change with the light
+* PARAMETERS:  
+* RETURN:      
+* NOTES:       Only these are redrawn as the light moves
+*****************************************************************************/
 static uint8_t pixels_differ(uint16_t a, uint16_t b)
 {
     return (abs((a >> 11) - (b >> 11)) > 1) || (abs(((a >> 5) & 63) - ((b >> 5) & 63)) > 2) || (abs((a & 31) - (b & 31)) > 1);
 }
 
-static void find_glow_areas(void)
+static uint8_t row_differs(lv_coord_t x, lv_coord_t y, lv_coord_t w)
 {
-    const lv_coord_t block_w = SCREEN_W / GLOW_BLOCKS;
-    lv_area_t* area = NULL;
+    size_t i = ((size_t)y * SCREEN_W) + x;
 
-    glow_area_count = 0;
-
-    if (scene_picture.off == NULL)
+    for (lv_coord_t n = 0; n < w; n++, i++)
     {
+        if (pixels_differ(scene_low[i], scene_full[i]))
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void find_light_areas(void)
+{
+    const lv_coord_t w = SCREEN_W / LIGHT_BLOCKS;
+
+    light_area_count = 0;
+
+    for (uint8_t block = 0; block < LIGHT_BLOCKS; block++)
+    {
+        lv_coord_t x = block * w;
+        lv_coord_t top = 0;
+        lv_coord_t bottom = SCENE_H - 1;
+
+        while ((top < SCENE_H) && !row_differs(x, top, w))
+        {
+            top++;
+        }
+        while ((bottom > top) && !row_differs(x, bottom, w))
+        {
+            bottom--;
+        }
+
+        if (top < SCENE_H)
+        {
+            lv_area_set(&light_areas[light_area_count++], x, top, x + w - 1, bottom);
+        }
+    }
+}
+
+/****************************************************************************
+* NAME:        
+* DESCRIPTION: Make the background of the effect pages
+* PARAMETERS:  
+* RETURN:      
+* NOTES:       A small, dark and blurred copy of the room. Scaled up when drawn
+*****************************************************************************/
+static void blur_line(uint8_t* data, int count, int stride)
+{
+    uint8_t line[LV_MAX(BACKDROP_W, BACKDROP_H)];
+
+    for (int i = 0; i < count; i++)
+    {
+        line[i] = data[i * stride];
+    }
+
+    for (int i = 0; i < count; i++)
+    {
+        int sum = 0;
+        for (int n = -BACKDROP_BLUR; n <= BACKDROP_BLUR; n++)
+        {
+            sum += line[LV_CLAMP(0, i + n, count - 1)];
+        }
+        data[i * stride] = sum / ((2 * BACKDROP_BLUR) + 1);
+    }
+}
+
+static void make_backdrop(uint8_t* dest)
+{
+    memset(dest, 0, BACKDROP_SIZE);
+
+    for (int by = 0; by < (SCENE_H / BACKDROP_SCALE); by++)
+    {
+        for (int bx = 0; bx < BACKDROP_W; bx++)
+        {
+            uint32_t red = 0;
+            uint32_t green = 0;
+            uint32_t blue = 0;
+
+            for (int y = by * BACKDROP_SCALE; y < ((by + 1) * BACKDROP_SCALE); y++)
+            {
+                const uint16_t* src = scene_full + ((size_t)y * SCREEN_W) + (bx * BACKDROP_SCALE);
+
+                for (int x = 0; x < BACKDROP_SCALE; x++)
+                {
+                    red += (src[x] >> 11) << 3;
+                    green += ((src[x] >> 5) & 63) << 2;
+                    blue += (src[x] & 31) << 3;
+                }
+            }
+
+            uint8_t* out = &dest[((by * BACKDROP_W) + bx) * 3];
+            const uint32_t divide = BACKDROP_SCALE * BACKDROP_SCALE * 100;
+            out[0] = (red * BACKDROP_LIGHT) / divide;
+            out[1] = (green * BACKDROP_LIGHT) / divide;
+            out[2] = (blue * BACKDROP_LIGHT) / divide;
+        }
+    }
+
+    for (uint8_t pass = 0; pass < 2; pass++)
+    {
+        for (int colour = 0; colour < 3; colour++)
+        {
+            for (int y = 0; y < BACKDROP_H; y++)
+            {
+                blur_line(dest + (y * BACKDROP_W * 3) + colour, BACKDROP_W, 3);
+            }
+            for (int x = 0; x < BACKDROP_W; x++)
+            {
+                blur_line(dest + (x * 3) + colour, BACKDROP_H, BACKDROP_W * 3);
+            }
+        }
+    }
+}
+
+/****************************************************************************
+* NAME:        
+* DESCRIPTION: Task that loads the rooms, so the screen keeps responding
+* PARAMETERS:  
+* RETURN:      
+* NOTES:       Owns the scene pictures while the state is LOADER_BUSY
+*****************************************************************************/
+static void loader_task(void* arg)
+{
+    while (1)
+    {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+
+        uint8_t result = load_room(loader_picture);
+        if (result)
+        {
+            find_light_areas();
+            make_backdrop(backdrop_next);
+        }
+
+        loader_result = result;
+        atomic_store(&loader_state, LOADER_DONE);
+    }
+}
+
+static void init_scene(void)
+{
+    // both pictures in one block. Large, so this comes from PSRAM
+    size_t pixels = (size_t)SCREEN_W * SCENE_H;
+    scene_low = calloc(pixels * 2, sizeof(uint16_t));
+    backdrop = calloc(2, BACKDROP_SIZE);
+
+    if ((scene_low == NULL) || (backdrop == NULL) ||
+        (xTaskCreatePinnedToCore(loader_task, "Room", LOADER_STACK_SIZE, NULL, LOADER_PRIORITY, &loader_handle, 0) != pdPASS))
+    {
+        // everything still works, on a plain black background
+        ESP_LOGE(TAG, "No memory for the rooms");
+        free(scene_low);
+        free(backdrop);
+        scene_low = NULL;
+        backdrop = NULL;
         return;
     }
 
-    for (uint8_t block = 0; block < GLOW_BLOCKS; block++)
-    {
-        lv_coord_t top = SCENE_H;
-        lv_coord_t bottom = -1;
-
-        for (lv_coord_t y = 0; y < SCENE_H; y++)
-        {
-            for (lv_coord_t x = block * block_w; x < ((block + 1) * block_w); x++)
-            {
-                size_t i = ((size_t)y * SCREEN_W) + x;
-
-                if (pixels_differ(scene_picture.off[i], scene_picture.on[i]))
-                {
-                    top = LV_MIN(top, y);
-                    bottom = y;
-                    break;
-                }
-            }
-        }
-
-        if (bottom < 0)
-        {
-            area = NULL;
-        }
-        else if (area == NULL)
-        {
-            area = &glow_areas[glow_area_count++];
-            lv_area_set(area, block * block_w, top, ((block + 1) * block_w) - 1, bottom);
-        }
-        else
-        {
-            // next to the last one, so extend that
-            area->x2 += block_w;
-            area->y1 = LV_MIN(area->y1, top);
-            area->y2 = LV_MAX(area->y2, bottom);
-        }
-    }
+    scene_full = scene_low + pixels;
+    backdrop_next = backdrop + BACKDROP_SIZE;
 }
 
-static void load_scene(void)
+// Mix the two pictures of the scene, each with a level of 0 to LIGHT_MAX. The levels add up to LIGHT_MAX at most
+static void mix_row(uint16_t* dest, const uint16_t* low, const uint16_t* full, int count, uint32_t low_level, uint32_t full_level)
 {
-    if (scene_id == SCENE_AMP)
-    {
-        load_picture(&scene_picture, amp_off_start, amp_off_end, amp_on_start, amp_on_end);
-    }
-    else
-    {
-        load_picture(&scene_picture, five_off_start, five_off_end, five_on_start, five_on_end);
-    }
-    find_glow_areas();
-}
+    // all three colours at once, spread out so that they have room to grow
+    const uint32_t mask = 0x07E0F81F;
+    const uint32_t half = (16UL << 21) | (16UL << 11) | 16UL;
 
-// A cooler filament is redder, so each colour follows the glow level in its own way
-static uint8_t red_level[GLOW_MAX + 1];
-static uint8_t green_level[GLOW_MAX + 1];
-static uint8_t blue_level[GLOW_MAX + 1];
-
-static void init_glow_levels(void)
-{
-    for (uint8_t i = 0; i <= GLOW_MAX; i++)
+    if ((low_level + full_level) == 0)
     {
-        float level = (float)i / GLOW_MAX;
-        red_level[i] = (uint8_t)lroundf(powf(level, 0.7f) * GLOW_MAX);
-        green_level[i] = (uint8_t)lroundf(powf(level, 1.3f) * GLOW_MAX);
-        blue_level[i] = (uint8_t)lroundf(powf(level, 1.6f) * GLOW_MAX);
+        memset(dest, 0, count * sizeof(uint16_t));
+        return;
+    }
+
+    for (int i = 0; i < count; i++)
+    {
+        uint32_t a = low[i];
+        uint32_t b = full[i];
+        a = (a | (a << 16)) & mask;
+        b = (b | (b << 16)) & mask;
+        a = ((((a * low_level) + (b * full_level)) + half) >> 5) & mask;
+        dest[i] = (uint16_t)(a | (a >> 16));
     }
 }
 
-static void mix_row(uint16_t* dest, const uint16_t* off, const uint16_t* on, int count, uint8_t level)
-{
-    if (level == 0)
-    {
-        memcpy(dest, off, count * sizeof(uint16_t));
-    }
-    else if (level >= GLOW_MAX)
-    {
-        memcpy(dest, on, count * sizeof(uint16_t));
-    }
-    else
-    {
-        int red = red_level[level];
-        int green = green_level[level];
-        int blue = blue_level[level];
-
-        for (int i = 0; i < count; i++)
-        {
-            // worked out in place, without moving each colour down to bit 0
-            int a = off[i];
-            int b = on[i];
-            int r = (a & 0xF800) + ((((b & 0xF800) - (a & 0xF800)) * red) / GLOW_MAX);
-            int g = (a & 0x07E0) + ((((b & 0x07E0) - (a & 0x07E0)) * green) / GLOW_MAX);
-            int c = (a & 0x001F) + ((((b & 0x001F) - (a & 0x001F)) * blue) / GLOW_MAX);
-            dest[i] = (r & 0xF800) | (g & 0x07E0) | c;
-        }
-    }
-}
-
-// Finds the part of a picture to draw. Returns 0 if there is nothing to do
-static uint8_t get_draw_area(lv_event_t* e, const GlowPicture* picture, lv_area_t* coords, lv_area_t* area, uint16_t** dest, lv_coord_t* dest_stride)
+// Finds the part of an object to draw. Returns 0 if there is nothing to do
+static uint8_t get_draw_area(lv_event_t* e, lv_area_t* coords, lv_area_t* area, uint16_t** dest, lv_coord_t* dest_stride)
 {
     lv_draw_ctx_t* draw_ctx = lv_event_get_draw_ctx(e);
 
     lv_obj_get_coords(lv_event_get_current_target(e), coords);
-    if ((picture->off == NULL) || !_lv_area_intersect(area, coords, draw_ctx->clip_area))
+    if (!_lv_area_intersect(area, coords, draw_ctx->clip_area))
     {
         return 0;
     }
@@ -601,6 +788,77 @@ static uint8_t get_draw_area(lv_event_t* e, const GlowPicture* picture, lv_area_
     *dest_stride = lv_area_get_width(draw_ctx->buf_area);
     *dest = (uint16_t*)draw_ctx->buf + ((area->y1 - draw_ctx->buf_area->y1) * *dest_stride) + (area->x1 - draw_ctx->buf_area->x1);
     return 1;
+}
+
+// Pictures cover everything below them, so that does not need to be drawn
+static void set_covered(lv_event_t* e)
+{
+    lv_cover_check_info_t* info = lv_event_get_param(e);
+    lv_area_t coords;
+
+    lv_obj_get_coords(lv_event_get_current_target(e), &coords);
+    if ((info->res != LV_COVER_RES_MASKED) && _lv_area_is_in(info->area, &coords, 0))
+    {
+        info->res = LV_COVER_RES_COVER;
+    }
+}
+
+static void backdrop_draw_event(lv_event_t* e)
+{
+    lv_area_t coords;
+    lv_area_t area;
+    uint16_t* dest;
+    lv_coord_t stride;
+
+    if (backdrop == NULL)
+    {
+        return;
+    }
+
+    if (lv_event_get_code(e) == LV_EVENT_COVER_CHECK)
+    {
+        set_covered(e);
+        return;
+    }
+
+    if (!get_draw_area(e, &coords, &area, &dest, &stride))
+    {
+        return;
+    }
+
+    for (int y = area.y1; y <= area.y2; y++)
+    {
+        // position between the centers of the small pixels, in 1/16ths of one
+        int py = LV_CLAMP(0, ((y * 2) + 1) - BACKDROP_SCALE, (BACKDROP_H - 1) * 2 * BACKDROP_SCALE);
+        int row = LV_MIN(py / (2 * BACKDROP_SCALE), BACKDROP_H - 2);
+        int fy = py - (row * 2 * BACKDROP_SCALE);
+        const uint8_t* top = backdrop + (row * BACKDROP_W * 3);
+        const uint8_t* bottom = top + (BACKDROP_W * 3);
+
+        for (int x = area.x1; x <= area.x2; x++)
+        {
+            int px = LV_CLAMP(0, ((x * 2) + 1) - BACKDROP_SCALE, (BACKDROP_W - 1) * 2 * BACKDROP_SCALE);
+            int column = LV_MIN(px / (2 * BACKDROP_SCALE), BACKDROP_W - 2);
+            int fx = px - (column * 2 * BACKDROP_SCALE);
+            int offset = column * 3;
+            int dither = bayer[y & 3][x & 3];
+            int colour[3];
+
+            for (int c = 0; c < 3; c++, offset++)
+            {
+                int a = (top[offset] * (16 - fx)) + (top[offset + 3] * fx);
+                int b = (bottom[offset] * (16 - fx)) + (bottom[offset + 3] * fx);
+                colour[c] = (a * (16 - fy)) + (b * fy);     // 0 to 255 * 256
+            }
+
+            // the dither covers one step of the 16 bit colour
+            int red = LV_MIN(colour[0] + (dither << 7), 0xFFFF) >> 11;
+            int green = LV_MIN(colour[1] + (dither << 6), 0xFFFF) >> 10;
+            int blue = LV_MIN(colour[2] + (dither << 7), 0xFFFF) >> 11;
+            dest[x - area.x1] = (red << 11) | (green << 5) | blue;
+        }
+        dest += stride;
+    }
 }
 
 /****************************************************************************
@@ -757,21 +1015,21 @@ static uint8_t get_rows(uint8_t page, RowDef* r)
 
     switch (page)
     {
-        case TUBES_PAGE_GATE:
+        case ROOM_PAGE_GATE:
         {
             r[n++] = row_list("Threshold", TONEX_PARAM_NOISE_GATE_THRESHOLD, steps_gate_threshold, COUNT(steps_gate_threshold), "dB", 0);
             r[n++] = row_list("Release", TONEX_PARAM_NOISE_GATE_RELEASE, steps_gate_release, COUNT(steps_gate_release), "ms", 0);
             r[n++] = row_linear("Depth", TONEX_PARAM_NOISE_GATE_DEPTH, "dB", 0);
         } break;
 
-        case TUBES_PAGE_COMP:
+        case ROOM_PAGE_COMP:
         {
             r[n++] = row_list("Threshold", TONEX_PARAM_COMP_THRESHOLD, steps_comp_threshold, COUNT(steps_comp_threshold), "dB", 0);
             r[n++] = row_list("Attack", TONEX_PARAM_COMP_ATTACK, steps_comp_attack, COUNT(steps_comp_attack), "ms", 0);
             r[n++] = row_list("Gain", TONEX_PARAM_COMP_MAKE_UP, steps_comp_gain, COUNT(steps_comp_gain), "dB", 0);
         } break;
 
-        case TUBES_PAGE_AMP:
+        case ROOM_PAGE_AMP:
         {
             r[n++] = row_linear("Gain", TONEX_PARAM_MODEL_GAIN, NULL, 0);
             r[n++] = row_linear("Volume", TONEX_PARAM_MODEL_VOLUME, NULL, 0);
@@ -780,7 +1038,7 @@ static uint8_t get_rows(uint8_t page, RowDef* r)
             r[n++] = row_select("Cab", TONEX_PARAM_CABINET_TYPE, cab_names, COUNT(cab_names));
         } break;
 
-        case TUBES_PAGE_EQ:
+        case ROOM_PAGE_EQ:
         {
             r[n++] = row_linear("Bass", TONEX_PARAM_EQ_BASS, NULL, 1);
             r[n++] = row_linear("Mid", TONEX_PARAM_EQ_MID, NULL, 1);
@@ -789,7 +1047,7 @@ static uint8_t get_rows(uint8_t page, RowDef* r)
             r[n++] = row_linear("Treble", TONEX_PARAM_EQ_TREBLE, NULL, 1);
         } break;
 
-        case TUBES_PAGE_MOD:
+        case ROOM_PAGE_MOD:
         {
             uint8_t model = get_index(TONEX_PARAM_MODULATION_MODEL, COUNT(mod_names));
             uint16_t base = TONEX_PARAM_MODULATION_CHORUS_SYNC;
@@ -856,7 +1114,7 @@ static uint8_t get_rows(uint8_t page, RowDef* r)
             }
         } break;
 
-        case TUBES_PAGE_DELAY:
+        case ROOM_PAGE_DELAY:
         {
             uint8_t tape = get_index(TONEX_PARAM_DELAY_MODEL, COUNT(delay_names)) == TONEX_DELAY_TAPE;
 
@@ -876,7 +1134,7 @@ static uint8_t get_rows(uint8_t page, RowDef* r)
             r[n++] = row_select("Ping Pong", tape ? TONEX_PARAM_DELAY_TAPE_MODE : TONEX_PARAM_DELAY_DIGITAL_MODE, off_on_names, COUNT(off_on_names));
         } break;
 
-        case TUBES_PAGE_REVERB:
+        case ROOM_PAGE_REVERB:
         {
             // each model has the same 4 parameters, in the order: time, pre-delay, color, mix
             uint16_t base = TONEX_PARAM_REVERB_SPRING1_TIME + (4 * get_index(TONEX_PARAM_REVERB_MODEL, COUNT(reverb_names)));
@@ -888,7 +1146,7 @@ static uint8_t get_rows(uint8_t page, RowDef* r)
             r[n++] = row_linear("Color", base + 2, NULL, 1);
         } break;
 
-        case TUBES_PAGE_GLOBAL:
+        case ROOM_PAGE_GLOBAL:
         {
             r[n++] = row_unit("Tempo", TONEX_GLOBAL_BPM, 1, "BPM", 0);
             r[n++] = row_unit("Input Trim", TONEX_GLOBAL_INPUT_TRIM, 0.5f, "dB", 1);
@@ -900,66 +1158,74 @@ static uint8_t get_rows(uint8_t page, RowDef* r)
     return n;
 }
 
+// Two buttons next to each other, of which one is lit
+static uint8_t add_pair(FooterDef* f, uint8_t n, uint16_t param, const char* text_0, const char* text_1)
+{
+    f[n++] = (FooterDef){param, 1, 0, text_0, text_0};
+    f[n++] = (FooterDef){param, 1, 1, text_1, text_1};
+    return n;
+}
+
 static uint8_t get_footer(uint8_t page, FooterDef* f)
 {
     uint8_t n = 0;
 
     switch (page)
     {
-        case TUBES_PAGE_GATE:
+        case ROOM_PAGE_GATE:
         {
-            f[n++] = (FooterDef){TONEX_PARAM_NOISE_GATE_ENABLE, 0, "Gate on", "Gate off"};
-            f[n++] = (FooterDef){TONEX_PARAM_NOISE_GATE_POST, 1, "After amp", "Before amp"};
+            f[n++] = (FooterDef){TONEX_PARAM_NOISE_GATE_ENABLE, 0, 0, "Gate on", "Gate off"};
+            n = add_pair(f, n, TONEX_PARAM_NOISE_GATE_POST, "Before amp", "After amp");
         } break;
 
-        case TUBES_PAGE_COMP:
+        case ROOM_PAGE_COMP:
         {
-            f[n++] = (FooterDef){TONEX_PARAM_COMP_ENABLE, 0, "Comp on", "Comp off"};
-            f[n++] = (FooterDef){TONEX_PARAM_COMP_POST, 1, "After amp", "Before amp"};
+            f[n++] = (FooterDef){TONEX_PARAM_COMP_ENABLE, 0, 0, "Comp on", "Comp off"};
+            n = add_pair(f, n, TONEX_PARAM_COMP_POST, "Before amp", "After amp");
         } break;
 
-        case TUBES_PAGE_AMP:
+        case ROOM_PAGE_AMP:
         {
-            f[n++] = (FooterDef){TONEX_PARAM_MODEL_AMP_ENABLE, 0, "Amp on", "Amp off"};
+            f[n++] = (FooterDef){TONEX_PARAM_MODEL_AMP_ENABLE, 0, 0, "Amp on", "Amp off"};
         } break;
 
-        case TUBES_PAGE_EQ:
+        case ROOM_PAGE_EQ:
         {
-            f[n++] = (FooterDef){TONEX_PARAM_EQ_POST, 1, "After amp", "Before amp"};
+            n = add_pair(f, n, TONEX_PARAM_EQ_POST, "Before amp", "After amp");
         } break;
 
-        case TUBES_PAGE_MOD:
+        case ROOM_PAGE_MOD:
         {
             static const uint16_t sync_params[] = {TONEX_PARAM_MODULATION_CHORUS_SYNC, TONEX_PARAM_MODULATION_TREMOLO_SYNC,
                                                    TONEX_PARAM_MODULATION_PHASER_SYNC, TONEX_PARAM_MODULATION_FLANGER_SYNC,
                                                    TONEX_PARAM_MODULATION_ROTARY_SYNC};
 
-            f[n++] = (FooterDef){TONEX_PARAM_MODULATION_ENABLE, 0, "Mod on", "Mod off"};
-            f[n++] = (FooterDef){TONEX_PARAM_MODULATION_POST, 1, "After amp", "Before amp"};
-            f[n++] = (FooterDef){sync_params[get_index(TONEX_PARAM_MODULATION_MODEL, COUNT(mod_names))], 0, "Tempo sync", "Tempo sync"};
+            f[n++] = (FooterDef){TONEX_PARAM_MODULATION_ENABLE, 0, 0, "Mod on", "Mod off"};
+            n = add_pair(f, n, TONEX_PARAM_MODULATION_POST, "Before amp", "After amp");
+            f[n++] = (FooterDef){sync_params[get_index(TONEX_PARAM_MODULATION_MODEL, COUNT(mod_names))], 0, 0, "Sync", "Sync"};
         } break;
 
-        case TUBES_PAGE_DELAY:
+        case ROOM_PAGE_DELAY:
         {
             uint8_t tape = get_index(TONEX_PARAM_DELAY_MODEL, COUNT(delay_names)) == TONEX_DELAY_TAPE;
 
-            f[n++] = (FooterDef){TONEX_PARAM_DELAY_ENABLE, 0, "Delay on", "Delay off"};
-            f[n++] = (FooterDef){TONEX_PARAM_DELAY_POST, 1, "After amp", "Before amp"};
-            f[n++] = (FooterDef){tape ? TONEX_PARAM_DELAY_TAPE_SYNC : TONEX_PARAM_DELAY_DIGITAL_SYNC, 0, "Tempo sync", "Tempo sync"};
+            f[n++] = (FooterDef){TONEX_PARAM_DELAY_ENABLE, 0, 0, "Delay on", "Delay off"};
+            n = add_pair(f, n, TONEX_PARAM_DELAY_POST, "Before amp", "After amp");
+            f[n++] = (FooterDef){tape ? TONEX_PARAM_DELAY_TAPE_SYNC : TONEX_PARAM_DELAY_DIGITAL_SYNC, 0, 0, "Sync", "Sync"};
         } break;
 
-        case TUBES_PAGE_REVERB:
+        case ROOM_PAGE_REVERB:
         {
             // reverb is always after the amp. The setting is its order relative to modulation and delay
-            f[n++] = (FooterDef){TONEX_PARAM_REVERB_ENABLE, 0, "Reverb on", "Reverb off"};
-            f[n++] = (FooterDef){TONEX_PARAM_REVERB_POSITION, 1, "Last", "Before delay"};
+            f[n++] = (FooterDef){TONEX_PARAM_REVERB_ENABLE, 0, 0, "Reverb on", "Reverb off"};
+            n = add_pair(f, n, TONEX_PARAM_REVERB_POSITION, "Before delay", "Last");
         } break;
 
-        case TUBES_PAGE_GLOBAL:
+        case ROOM_PAGE_GLOBAL:
         {
-            f[n++] = (FooterDef){TONEX_GLOBAL_CABSIM_BYPASS, 0, "Cab bypass", "Cab bypass"};
-            f[n++] = (FooterDef){TONEX_GLOBAL_TEMPO_SOURCE, 0, "Tempo source", "Tempo source"};
-            f[n++] = (FooterDef){TONEX_GLOBAL_DIRECT_MONITOR, 0, "Direct monitor", "Direct monitor"};
+            f[n++] = (FooterDef){TONEX_GLOBAL_CABSIM_BYPASS, 0, 0, "Cab bypass", "Cab bypass"};
+            f[n++] = (FooterDef){TONEX_GLOBAL_TEMPO_SOURCE, 0, 0, "Tempo source", "Tempo source"};
+            f[n++] = (FooterDef){TONEX_GLOBAL_DIRECT_MONITOR, 0, 0, "Monitor", "Monitor"};
         } break;
     }
 
@@ -1116,12 +1382,12 @@ static uint8_t page_is_on(void)
 {
     switch (current_page)
     {
-        case TUBES_PAGE_GATE:    return is_on(TONEX_PARAM_NOISE_GATE_ENABLE);
-        case TUBES_PAGE_COMP:    return is_on(TONEX_PARAM_COMP_ENABLE);
-        case TUBES_PAGE_AMP:     return is_on(TONEX_PARAM_MODEL_AMP_ENABLE);
-        case TUBES_PAGE_MOD:     return is_on(TONEX_PARAM_MODULATION_ENABLE);
-        case TUBES_PAGE_DELAY:   return is_on(TONEX_PARAM_DELAY_ENABLE);
-        case TUBES_PAGE_REVERB:  return is_on(TONEX_PARAM_REVERB_ENABLE);
+        case ROOM_PAGE_GATE:    return is_on(TONEX_PARAM_NOISE_GATE_ENABLE);
+        case ROOM_PAGE_COMP:    return is_on(TONEX_PARAM_COMP_ENABLE);
+        case ROOM_PAGE_AMP:     return is_on(TONEX_PARAM_MODEL_AMP_ENABLE);
+        case ROOM_PAGE_MOD:     return is_on(TONEX_PARAM_MODULATION_ENABLE);
+        case ROOM_PAGE_DELAY:   return is_on(TONEX_PARAM_DELAY_ENABLE);
+        case ROOM_PAGE_REVERB:  return is_on(TONEX_PARAM_REVERB_ENABLE);
         default:                 return 1;
     }
 }
@@ -1130,68 +1396,66 @@ static void bar_draw_event(lv_event_t* e)
 {
     RowWidget* row = (RowWidget*)lv_event_get_user_data(e);
     const RowDef* def = &row->def;
+    lv_draw_ctx_t* draw_ctx = lv_event_get_draw_ctx(e);
+    lv_draw_rect_dsc_t dsc;
     lv_area_t coords;
+
+    lv_obj_get_coords(row->bar, &coords);
+    lv_draw_rect_dsc_init(&dsc);
+    dsc.radius = LV_RADIUS_CIRCLE;
 
     if (def->kind == ROW_SELECT)
     {
-        // no tube. A short list gets one dot for each choice
+        // no bar. A short list gets one dot for each choice
         if (def->option_count <= MAX_DOTS)
         {
-            lv_draw_rect_dsc_t dsc;
             uint8_t index = get_index(def->param, def->option_count);
-
-            lv_obj_get_coords(row->bar, &coords);
-            lv_draw_rect_dsc_init(&dsc);
-            dsc.radius = LV_RADIUS_CIRCLE;
 
             for (uint8_t i = 0; i < def->option_count; i++)
             {
                 lv_area_t dot;
                 dot.x1 = coords.x1 + (COL_W / 2) - ((def->option_count * 20) / 2) + (i * 20) + 5;
                 dot.x2 = dot.x1 + 9;
-                dot.y1 = coords.y1 + 128;
+                dot.y1 = coords.y1 + 112;
                 dot.y2 = dot.y1 + 9;
-                dsc.bg_color = (i == index) ? COL_GLOW : COL_BAR_OFF;
-                lv_draw_rect(lv_event_get_draw_ctx(e), &dsc, &dot);
+                dsc.bg_color = (i == index) ? COL_LIGHT : COL_GLASS;
+                dsc.bg_opa = (i == index) ? LV_OPA_COVER : OPA_TRACK;
+                lv_draw_rect(draw_ctx, &dsc, &dot);
             }
         }
         return;
     }
 
-    lv_area_t area;
-    uint16_t* dest;
-    lv_coord_t stride;
+    lv_area_t track;
+    track.x1 = coords.x1 + ((COL_W - BAR_W) / 2);
+    track.x2 = track.x1 + BAR_W - 1;
+    track.y2 = coords.y1 + BAR_BOTTOM - 1;
+    track.y1 = coords.y1 + BAR_BOTTOM - (lv_coord_t)(BAR_STEP * 10);
+    dsc.bg_color = COL_GLASS;
+    dsc.bg_opa = OPA_TRACK;
+    lv_draw_rect(draw_ctx, &dsc, &track);
 
-    if (!get_draw_area(e, &bar_picture, &coords, &area, &dest, &stride))
+    lv_coord_t height = (lv_coord_t)lroundf(BAR_STEP * row->shown_fill);
+    if (height > 0)
     {
-        return;
-    }
-
-    // the rod is lit up to the value, with a softer glow around it. Dimmed while the effect is off
-    float strength = page_is_on() ? 1.0f : 0.35f;
-    int rod_top = (int)lroundf(BAR_ROD_BOTTOM - (BAR_ROD_STEP * row->shown_fill));
-    float halo = strength * LV_MIN(row->shown_fill, 1.0f);
-    int count = lv_area_get_width(&area);
-    int x1 = area.x1 - coords.x1;
-    int rod_x1 = LV_CLAMP(0, BAR_ROD_X1 - x1, count);
-    int rod_x2 = LV_CLAMP(0, BAR_ROD_X2 - x1, count);
-
-    for (int y = area.y1 - coords.y1; y <= (area.y2 - coords.y1); y++)
-    {
-        const uint16_t* off = bar_picture.off + (y * COL_W) + x1;
-        const uint16_t* on = bar_picture.on + (y * COL_W) + x1;
-        int into = LV_CLAMP(0, y - rod_top, BAR_HALO_FADE);
-        uint8_t halo_level = (uint8_t)lroundf(halo * GLOW_MAX * into / BAR_HALO_FADE);
-        uint8_t rod_level = ((y >= rod_top) && (row->shown_fill > 0.0f)) ? (uint8_t)lroundf(strength * GLOW_MAX) : 0;
-
-        mix_row(dest, off, on, rod_x1, halo_level);
-        mix_row(dest + rod_x1, off + rod_x1, on + rod_x1, rod_x2 - rod_x1, rod_level);
-        mix_row(dest + rod_x2, off + rod_x2, on + rod_x2, count - rod_x2, halo_level);
-        dest += stride;
+        // at least a full dot. Dimmed while the effect is off
+        track.y1 = coords.y1 + BAR_BOTTOM - LV_MAX(height, BAR_W);
+        dsc.bg_color = COL_LIGHT;
+        dsc.bg_opa = page_is_on() ? LV_OPA_COVER : LV_OPA_40;
+        lv_draw_rect(draw_ctx, &dsc, &track);
     }
 }
 
-// Move the tubes towards their new level
+static void invalidate_bar(const RowWidget* row)
+{
+    lv_area_t area;
+    lv_obj_get_coords(row->bar, &area);
+    area.x1 += (COL_W - BAR_W) / 2;
+    area.x2 = area.x1 + BAR_W - 1;
+    lv_obj_invalidate_area(row->bar, &area);
+}
+
+// Move the bars towards their new level
 static void fill_timer_cb(lv_timer_t* timer)
 {
     uint8_t busy = 0;
@@ -1204,7 +1468,7 @@ static void fill_timer_cb(lv_timer_t* timer)
         {
             float diff = row->fill - row->shown_fill;
             row->shown_fill = (fabsf(diff) < 0.06f) ? row->fill : (row->shown_fill + (diff * 0.35f));
-            lv_obj_invalidate(row->bar);
+            invalidate_bar(row);
             busy = 1;
         }
     }
@@ -1218,14 +1482,21 @@ static void fill_timer_cb(lv_timer_t* timer)
 static void page_step_event(lv_event_t* e)
 {
     int step = (int)(intptr_t)lv_event_get_user_data(e);
-    ui_tubes_open_page((current_page + TUBES_PAGE_LAST + step) % TUBES_PAGE_LAST);
+    ui_room_open_page((current_page + ROOM_PAGE_LAST + step) % ROOM_PAGE_LAST);
 }
 
 static void footer_event(lv_event_t* e)
 {
     FooterWidget* widget = (FooterWidget*)lv_event_get_user_data(e);
 
-    set_value(widget->def.param, is_on(widget->def.param) ? 0 : 1, 1);
+    if (!widget->def.is_choice)
+    {
+        set_value(widget->def.param, is_on(widget->def.param) ? 0 : 1, 1);
+    }
+    else if (is_on(widget->def.param) != widget->def.value)
+    {
+        set_value(widget->def.param, widget->def.value, 1);
+    }
 }
 
 static void done_event(lv_event_t* e)
@@ -1323,8 +1594,6 @@ static void refresh_row(RowWidget* row)
 
     set_text(row->name, def->name);
     set_hidden(row->choice, def->kind != ROW_SELECT);
-    set_text(lv_obj_get_child(row->down, 0), (def->kind == ROW_SELECT) ? LV_SYMBOL_LEFT : LV_SYMBOL_DOWN);
-    set_text(lv_obj_get_child(row->up, 0), (def->kind == ROW_SELECT) ? LV_SYMBOL_RIGHT : LV_SYMBOL_UP);
 
     switch (def->kind)
     {
@@ -1400,8 +1669,8 @@ static void refresh_row(RowWidget* row)
 
     lv_obj_t* down_icon = lv_obj_get_child(row->down, 0);
     lv_obj_t* up_icon = lv_obj_get_child(row->up, 0);
-    set_text_color(down_icon, at_min ? COL_PRESSED : COL_WHITE);
-    set_text_color(up_icon, at_max ? COL_PRESSED : COL_WHITE);
+    set_text_color(down_icon, at_min ? COL_ICON_OFF : COL_WHITE);
+    set_text_color(up_icon, at_max ? COL_ICON_OFF : COL_WHITE);
 }
 
 static void refresh_pages(void)
@@ -1450,11 +1719,10 @@ static void refresh_pages(void)
         {
             footer[i].def = footer_defs[i];
             uint8_t on = is_on(footer_defs[i].param);
-            uint8_t lit = on && !footer_defs[i].is_choice;
+            uint8_t lit = footer_defs[i].is_choice ? (on == footer_defs[i].value) : on;
 
             set_text(footer[i].label, on ? footer_defs[i].text_on : footer_defs[i].text_off);
-            set_bg(footer[i].btn, lit ? COL_GLOW : COL_PANEL);
-            set_text_color(footer[i].label, lit ? COL_DARK_TEXT : COL_TEXT_DIM);
+            set_lit(footer[i].btn, footer[i].label, lit);
         }
     }
 }
@@ -1509,7 +1777,10 @@ static void refresh_tiles(void)
         uint8_t on = tile_is_on(id);
 
         lv_obj_set_x(tiles[id].btn, i * (SCREEN_W / NUM_TILES));
-        set_bg(tiles[id].bar, on ? COL_GLOW : COL_BAR_OFF);
+        if (lv_obj_has_state(tiles[id].dot, LV_STATE_CHECKED) != on)
+        {
+            on ? lv_obj_add_state(tiles[id].dot, LV_STATE_CHECKED) : lv_obj_clear_state(tiles[id].dot, LV_STATE_CHECKED);
+        }
         set_text_color(tiles[id].name, on ? COL_WHITE : COL_TEXT_OFF);
     }
 }
@@ -1528,12 +1799,7 @@ static void sync_timer_cb(lv_timer_t* timer)
     {
         if (first_run)
         {
-            // decoding needs more stack than the start up task has
             first_run = 0;
-            init_glow_levels();
-            load_scene();
-            load_picture(&bar_picture, bar_off_start, bar_off_end, bar_on_start, bar_on_end);
-            lv_obj_invalidate(scene);
         }
         refresh_widgets();
     }
@@ -1541,61 +1807,63 @@ static void sync_timer_cb(lv_timer_t* timer)
 
 /****************************************************************************
 * NAME:        
-* DESCRIPTION: The glow of the main scene
+* DESCRIPTION: The light of the room, 0 to 1
 * PARAMETERS:  
 * RETURN:      
-* NOTES:       Follows the gain, and beats with the tempo
+* NOTES:       Follows the gain, and slowly rises and falls with the tempo
 *****************************************************************************/
-static uint8_t get_glow(void)
+static float get_light(void)
 {
-    static uint32_t beat_start = 0;
-    float glow = 0.15f;
+    static uint32_t cycle_start = 0;
+    float light = 0.0f;
     float bpm = values[TONEX_GLOBAL_BPM];
 
     if (is_on(TONEX_PARAM_MODEL_AMP_ENABLE))
     {
-        glow = 0.5f + (0.05f * LV_CLAMP(0.0f, values[TONEX_PARAM_MODEL_GAIN], 10.0f));
+        light = 0.4f + (0.06f * LV_CLAMP(0.0f, values[TONEX_PARAM_MODEL_GAIN], 10.0f));
     }
 
     if ((bpm >= 20.0f) && (control_get_config_item_int(CONFIG_ITEM_DISABLE_BPM_FLASHER) == 0))
     {
-        uint32_t period = (uint32_t)(60000.0f / bpm);
+        uint32_t period = (uint32_t)(60000.0f * LIGHT_CYCLE_BEATS / bpm);
 
-        if (lv_tick_elaps(beat_start) >= (2 * period))
+        if (lv_tick_elaps(cycle_start) >= (2 * period))
         {
             // was not running
-            beat_start = lv_tick_get();
+            cycle_start = lv_tick_get();
         }
-        else if (lv_tick_elaps(beat_start) >= period)
+        else if (lv_tick_elaps(cycle_start) >= period)
         {
-            beat_start += period;
+            cycle_start += period;
         }
 
-        // bright on the beat, then settles
-        float left = 1.0f - ((float)lv_tick_elaps(beat_start) / period);
-        glow *= 0.72f + (0.28f * left * left);
+        // starts at the top
+        float position = (float)lv_tick_elaps(cycle_start) / period;
+        light *= 0.7f + (0.3f * cosf(position * 2.0f * (float)M_PI));
     }
 
-    if (preset_changed)
+    // the light comes up after the preset changes
+    uint32_t elapsed = lv_tick_elaps(warm_start);
+    if (warming)
     {
-        uint32_t elapsed = lv_tick_elaps(preset_change_tick);
-
-        if (elapsed < GLOW_DIP_MS)
+        if (elapsed < LIGHT_WARM_MS)
         {
-            glow *= 1.0f - ((float)elapsed / GLOW_DIP_MS);
-        }
-        else if (elapsed < (GLOW_DIP_MS + GLOW_WARM_MS))
-        {
-            float warm = (float)(elapsed - GLOW_DIP_MS) / GLOW_WARM_MS;
-            glow *= warm * warm * (3.0f - (2.0f * warm));
+            float warm = (float)elapsed / LIGHT_WARM_MS;
+            light *= warm * warm * (3.0f - (2.0f * warm));
         }
         else
         {
-            preset_changed = 0;
+            warming = 0;
         }
     }
 
-    return (uint8_t)lroundf(glow * GLOW_MAX);
+    return light;
+}
+
+static void start_warming(void)
+{
+    warming = 1;
+    warm_start = lv_tick_get();
 }
 
 static void scene_draw_event(lv_event_t* e)
@@ -1605,20 +1873,18 @@ static void scene_draw_event(lv_event_t* e)
     uint16_t* dest;
     lv_coord_t stride;
 
-    if (lv_event_get_code(e) == LV_EVENT_COVER_CHECK)
+    if (scene_low == NULL)
     {
-        // nothing below needs to be drawn
-        lv_cover_check_info_t* info = lv_event_get_param(e);
-        lv_obj_get_coords(scene, &coords);
-
-        if ((info->res != LV_COVER_RES_MASKED) && (scene_picture.off != NULL) && _lv_area_is_in(info->area, &coords, 0))
-        {
-            info->res = LV_COVER_RES_COVER;
-        }
         return;
     }
 
-    if (!get_draw_area(e, &scene_picture, &coords, &area, &dest, &stride))
+    if (lv_event_get_code(e) == LV_EVENT_COVER_CHECK)
+    {
+        set_covered(e);
+        return;
+    }
+
+    if (!get_draw_area(e, &coords, &area, &dest, &stride))
     {
         return;
     }
@@ -1626,8 +1892,279 @@ static void scene_draw_event(lv_event_t* e)
     for (lv_coord_t y = area.y1; y <= area.y2; y++)
     {
         size_t offset = ((size_t)(y - coords.y1) * SCREEN_W) + (area.x1 - coords.x1);
-        mix_row(dest, scene_picture.off + offset, scene_picture.on + offset, lv_area_get_width(&area), glow_level);
+        mix_row(dest, scene_low + offset, scene_full + offset, lv_area_get_width(&area), low_level, full_level);
         dest += stride;
+    }
+}
+
+/****************************************************************************
+* NAME:        
+* DESCRIPTION: Choose the picture for this preset
+* PARAMETERS:  
+* RETURN:      
+* NOTES:       
+*****************************************************************************/
+static RoomAmp get_room_amp(void)
+{
+    switch (skin_index)
+    {
+        case AMP_SKIN_BENSONCHIMERA:    return ROOM_AMP_CHIMERA;
+        case AMP_SKIN_REVVD25SILVER:    return ROOM_AMP_D25_SILVER;
+        case AMP_SKIN_REVVD25BLACK:     return ROOM_AMP_D25_BLACK;
+        case AMP_SKIN_REVVD40:          return ROOM_AMP_D40;
+        case AMP_SKIN_MATCHLESSHC30:    return ROOM_AMP_HC30;
+        default:                        return ROOM_AMP_NONE;
+    }
+}
+
+static uint8_t get_room_slot(void)
+{
+    return LV_CLAMP(0, preset_number - 1, MAX_SUPPORTED_PRESETS - 1);
+}
+
+static uint8_t get_room(void)
+{
+    uint8_t room = preset_rooms[get_room_slot()];
+
+    if (room < ROOM_LAST)
+    {
+        return room;
+    }
+
+    // not chosen by the user
+    switch (get_room_amp())
+    {
+        case ROOM_AMP_CHIMERA:      return ROOM_PRACTICE;
+        case ROOM_AMP_D25_SILVER:   // fallthrough
+        case ROOM_AMP_D25_BLACK:    return ROOM_DAYLIGHT;
+        case ROOM_AMP_HC30:         return ROOM_STUDIO;
+        case ROOM_AMP_D40:          return ROOM_WOOD;
+        default:                    return get_room_slot() % ROOM_LAST;
+    }
+}
+
+static uint8_t get_wanted_picture(void)
+{
+    return (get_room() * ROOM_AMP_LAST) + get_room_amp();
+}
+
+static void save_rooms(void)
+{
+    nvs_handle_t handle;
+
+    lv_timer_pause(save_timer);
+
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle) == ESP_OK)
+    {
+        if (nvs_set_blob(handle, NVS_ROOMS, preset_rooms, sizeof(preset_rooms)) == ESP_OK)
+        {
+            nvs_commit(handle);
+        }
+        nvs_close(handle);
+    }
+}
+
+static void save_timer_cb(lv_timer_t* timer)
+{
+    save_rooms();
+}
+
+static void load_saved_rooms(void)
+{
+    nvs_handle_t handle;
+    size_t length = sizeof(preset_rooms);
+    esp_err_t result = ESP_FAIL;
+
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle) == ESP_OK)
+    {
+        result = nvs_get_blob(handle, NVS_ROOMS, preset_rooms, &length);
+        nvs_close(handle);
+    }
+
+    if ((result != ESP_OK) || (length != sizeof(preset_rooms)))
+    {
+        memset(preset_rooms, ROOM_AUTO, sizeof(preset_rooms));
+    }
+}
+
+static void scene_event(lv_event_t* e)
+{
+    lv_point_t point;
+    lv_indev_get_point(lv_indev_get_act(), &point);
+
+    // the top belongs to the name and arrows. A near miss there must not change the room
+    if (was_swipe() || (point.y < SCENE_TAP_Y) || (scene_low == NULL))
+    {
+        return;
+    }
+
+    preset_rooms[get_room_slot()] = (get_room() + 1) % ROOM_LAST;
+
+    // wait until the user stops changing it
+    lv_timer_reset(save_timer);
+    lv_timer_resume(save_timer);
+}
+
+/****************************************************************************
+* NAME:        
+* DESCRIPTION: Fade out, load and fade in when another picture is wanted
+* PARAMETERS:  
+* RETURN:      
+* NOTES:       
+*****************************************************************************/
+static void start_loader(uint8_t picture)
+{
+    loader_picture = picture;
+    atomic_store(&loader_cancel, 0);
+    atomic_store(&loader_state, LOADER_BUSY);
+    xTaskNotifyGive(loader_handle);
+}
+
+static void set_scene_state(SceneState state)
+{
+    scene_state = state;
+    state_start = lv_tick_get();
+    state_dim = scene_dim;
+}
+
+static void update_scene(void)
+{
+    static uint8_t last_wanted = PICTURE_NONE;
+    static uint32_t wanted_start;
+    uint8_t wanted = get_wanted_picture();
+    uint32_t elapsed = lv_tick_elaps(state_start);
+
+    if (wanted != last_wanted)
+    {
+        last_wanted = wanted;
+        wanted_start = lv_tick_get();
+    }
+
+    switch (scene_state)
+    {
+        case SCENE_SHOWN:       // fallthrough
+        case SCENE_ARRIVING:
+        {
+            if (wanted != shown_picture)
+            {
+                set_scene_state(SCENE_LEAVING);
+            }
+            else if (scene_state == SCENE_ARRIVING)
+            {
+                scene_dim = LV_MIN(state_dim + ((float)elapsed / SCENE_ARRIVE_MS), 1.0f);
+                if (scene_dim >= 1.0f)
+                {
+                    scene_state = SCENE_SHOWN;
+                }
+            }
+        } break;
+
+        case SCENE_LEAVING:
+        {
+            if (wanted == shown_picture)
+            {
+                set_scene_state(SCENE_ARRIVING);
+                break;
+            }
+
+            scene_dim = LV_MAX(state_dim - ((float)elapsed / SCENE_LEAVE_MS), 0.0f);
+            if (scene_dim <= 0.0f)
+            {
+                shown_picture = PICTURE_NONE;
+                set_scene_state(SCENE_LOADING);
+            }
+        } break;
+
+        case SCENE_LOADING:
+        {
+            uint8_t state = atomic_load(&loader_state);
+
+            if (state == LOADER_BUSY)
+            {
+                if (loader_picture != wanted)
+                {
+                    atomic_store(&loader_cancel, 1);
+                }
+            }
+            else if ((state == LOADER_DONE) && (loader_picture == wanted) && !atomic_load(&loader_cancel))
+            {
+                atomic_store(&loader_state, LOADER_IDLE);
+                shown_picture = wanted;
+                has_picture = loader_result;
+
+                if (has_picture)
+                {
+                    uint8_t* last = backdrop;
+                    backdrop = backdrop_next;
+                    backdrop_next = last;
+                    lv_obj_invalidate(page_backdrop);
+                }
+                set_scene_state(SCENE_ARRIVING);
+                start_warming();
+            }
+            else if (lv_tick_elaps(wanted_start) >= SCENE_SETTLE_MS)
+            {
+                // the user may be stepping through the presets, so only load the last one
+                start_loader(wanted);
+            }
+        } break;
+    }
+}
+
+// Skins have see-through edges, so find where the amp or pedal really touches the floor
+static void place_shadow(void)
+{
+    const lv_img_dsc_t* image = lv_img_get_src(objects.ui_skin_image);
+    int left = INT16_MAX;
+    int right = -1;
+
+    if ((image == NULL) || (lv_img_src_get_type(image) != LV_IMG_SRC_VARIABLE) || (image->header.cf != LV_IMG_CF_TRUE_COLOR_ALPHA))
+    {
+        return;
+    }
+
+    for (int y = LV_MAX(image->header.h - SHADOW_ROWS, 0); y < image->header.h; y++)
+    {
+        for (int x = 0; x < image->header.w; x++)
+        {
+            // alpha is the last byte of each pixel
+            if (image->data[(((y * image->header.w) + x + 1) * LV_IMG_PX_SIZE_ALPHA_BYTE) - 1] > LV_OPA_50)
+            {
+                left = LV_MIN(left, x);
+                right = LV_MAX(right, x);
+            }
+        }
+    }
+
+    if ((right - left) > (2 * SHADOW_INSET))
+    {
+        lv_obj_set_width(skin_shadow, right - left - (2 * SHADOW_INSET));
+        lv_obj_align(skin_shadow, LV_ALIGN_TOP_MID, ((left + right) - image->header.w) / 2, FLOOR_Y - 3);
+    }
+}
+
+static void refresh_skin(void)
+{
+    // the older amp and pedal pictures stand in an empty room
+    uint8_t visible = (scene_low == NULL) || ((get_wanted_picture() == shown_picture) && (!has_picture || (get_room_amp() == ROOM_AMP_NONE)));
+    lv_opa_t opa = (scene_low == NULL) ? LV_OPA_COVER : (lv_opa_t)lroundf(scene_dim * LV_OPA_COVER);
+
+    set_hidden(objects.ui_skins, !visible);
+    set_hidden(skin_shadow, !visible || !has_picture);
+
+    if (visible)
+    {
+        if (skin_changed)
+        {
+            skin_changed = 0;
+            place_shadow();
+        }
+
+        if (lv_obj_get_style_img_opa(objects.ui_skin_image, LV_PART_MAIN) != opa)
+        {
+            lv_obj_set_style_img_opa(objects.ui_skin_image, opa, 0);
+            lv_obj_set_style_opa(skin_shadow, opa, 0);
+        }
     }
 }
 
@@ -1646,76 +2183,44 @@ static void refresh_status(void)
     set_hidden(objects.ui_preset_details_text_area, !edit_mode && ((description[0] == 0) || (strcmp(description, "Preset Description...") == 0)));
 }
 
-static void glow_timer_cb(lv_timer_t* timer)
+static void light_timer_cb(lv_timer_t* timer)
 {
-    if (lv_scr_act() != objects.screen1)
+    if (scene_low != NULL)
+    {
+        // all of this also runs while the effect pages are shown, as these have the same background
+        update_scene();
+    }
+
+    refresh_status();
+    refresh_skin();
+
+    if (scene_low == NULL)
     {
         return;
     }
 
-    refresh_status();
+    float dim = has_picture ? (scene_dim * LIGHT_MAX) : 0.0f;
+    uint8_t total = (uint8_t)lroundf(dim);
+    uint8_t full = (uint8_t)lroundf(dim * get_light());
 
-    uint8_t level = get_glow();
-    if (level != glow_level)
+    if (total != (low_level + full_level))
     {
-        glow_level = level;
+        low_level = total - full;
+        full_level = full;
+        lv_obj_invalidate(scene);
+    }
+    else if (full != full_level)
+    {
+        low_level = total - full;
+        full_level = full;
 
-        for (uint8_t i = 0; i < glow_area_count; i++)
+        for (uint8_t i = 0; i < light_area_count; i++)
         {
-            lv_area_t area = glow_areas[i];
+            lv_area_t area = light_areas[i];
             lv_area_move(&area, scene->coords.x1, scene->coords.y1);
             lv_obj_invalidate_area(scene, &area);
         }
     }
-}
-
-static void show_scene(uint8_t id)
-{
-    if (id != scene_id)
-    {
-        scene_id = id;
-        load_scene();
-        lv_obj_invalidate(scene);
-    }
-    set_hidden(objects.ui_skins, id != SCENE_AMP);
-}
-
-static void scene_event(lv_event_t* e)
-{
-    nvs_handle_t handle;
-
-    if (edit_mode || was_swipe())
-    {
-        return;
-    }
-
-    saved_scene_id = (scene_id == SCENE_AMP) ? SCENE_TUBES : SCENE_AMP;
-    show_scene(saved_scene_id);
-
-    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle) == ESP_OK)
-    {
-        if (nvs_set_u8(handle, NVS_SCENE, saved_scene_id) == ESP_OK)
-        {
-            nvs_commit(handle);
-        }
-        nvs_close(handle);
-    }
-}
-
-static void load_saved_scene(void)
-{
-    nvs_handle_t handle;
-
-    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle) == ESP_OK)
-    {
-        if ((nvs_get_u8(handle, NVS_SCENE, &saved_scene_id) != ESP_OK) || (saved_scene_id > SCENE_TUBES))
-        {
-            saved_scene_id = SCENE_AMP;
-        }
-        nvs_close(handle);
-    }
-    scene_id = saved_scene_id;
-    set_hidden(objects.ui_skins, scene_id != SCENE_AMP);
 }
 
 /****************************************************************************
@@ -1739,7 +2244,7 @@ static void tile_event(lv_event_t* e)
     {
         // the new screen must not see the release of this press
         lv_indev_wait_release(lv_indev_get_act());
-        ui_tubes_open_page(tile_defs[id].page);
+        ui_room_open_page(tile_defs[id].page);
     }
     else if (code == LV_EVENT_SHORT_CLICKED)
     {
@@ -1806,7 +2311,7 @@ static void place_row_container(lv_obj_t* cont, lv_coord_t gap)
 static void style_header_label(lv_obj_t* label)
 {
     lv_obj_set_width(label, LV_SIZE_CONTENT);
-    lv_obj_set_style_text_font(label, &ui_font_tubes_26, 0);
+    lv_obj_set_style_text_font(label, &ui_font_room_26, 0);
     lv_obj_set_style_text_color(label, COL_TEXT_DIM, 0);
 }
 
@@ -1816,27 +2321,37 @@ static void init_main_screen(void)
 
     lv_obj_set_style_bg_color(objects.screen1, COL_BLACK, 0);
 
-    // the picture, behind everything else. Tap to change it
-    scene = make_box(parent, 0, SCENE_Y, SCREEN_W, SCENE_H);
+    // the room, behind everything else. Tap to change it
+    scene = make_box(parent, 0, 0, SCREEN_W, SCENE_H);
     lv_obj_add_flag(scene, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_move_to_index(scene, 0);
     lv_obj_add_event_cb(scene, scene_draw_event, LV_EVENT_COVER_CHECK, NULL);
     lv_obj_add_event_cb(scene, scene_draw_event, LV_EVENT_DRAW_MAIN, NULL);
     lv_obj_add_event_cb(scene, scene_event, LV_EVENT_SHORT_CLICKED, NULL);
 
-    // the amp or pedal stands on the shelf
+    // the amp or pedal stands on the floor or table, with some shadow where it touches
+    skin_shadow = make_box(parent, 0, FLOOR_Y - 3, 100, 4);
+    lv_obj_move_to_index(skin_shadow, 1);
+    lv_obj_set_style_radius(skin_shadow, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(skin_shadow, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(skin_shadow, COL_BLACK, 0);
+    lv_obj_set_style_shadow_width(skin_shadow, 24, 0);
+    lv_obj_set_style_shadow_color(skin_shadow, COL_BLACK, 0);
+    lv_obj_set_style_shadow_opa(skin_shadow, LV_OPA_80, 0);
+    set_hidden(skin_shadow, 1);
+
     lv_obj_set_size(objects.ui_skins, 460, 143);
-    lv_obj_set_pos(objects.ui_skins, (SCREEN_W - 460) / 2, SHELF_Y - 143);
+    lv_obj_set_pos(objects.ui_skins, (SCREEN_W - 460) / 2, FLOOR_Y - 143);
     lv_obj_clear_flag(objects.ui_skins, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_align(objects.ui_skin_image, LV_ALIGN_BOTTOM_MID, 0, 0);
 
-    // the logo, title and status pictures stay hidden, as does the flashing square: the tubes show the tempo
+    // the logo, title and status pictures stay hidden, as does the flashing square: the light shows the tempo
     set_hidden(objects.ui_top_panel, 1);
 
     // top line, left: preset number, bank, tempo
     lv_obj_t* info = make_box(parent, 24, 0, 460, TOP_LINE_H);
     place_row_container(info, 24);
-    preset_number_label = make_label(info, &ui_font_tubes_26, COL_TEXT_DIM, "");
+    preset_number_label = make_label(info, &ui_font_room_26, COL_TEXT_DIM, "");
 
     lv_obj_set_parent(objects.ui_bank_container, info);
     place_row_container(objects.ui_bank_container, 8);
@@ -1859,7 +2374,7 @@ static void init_main_screen(void)
     lv_img_set_size_mode(objects.ui_tuner_button, LV_IMG_SIZE_MODE_REAL);
     lv_img_set_zoom(objects.ui_tuner_button, TUNER_ZOOM);
     lv_obj_set_ext_click_area(objects.ui_tuner_button, 12);
-    no_pedal_label = make_label(status, &ui_font_tubes_26, COL_GLOW, "No pedal");
+    no_pedal_label = make_label(status, &ui_font_room_26, COL_LIGHT, "No pedal");
 
     static const char* const symbols[NUM_STATUS] = {LV_SYMBOL_WIFI, LV_SYMBOL_BLUETOOTH, LV_SYMBOL_USB};
     for (uint8_t i = 0; i < NUM_STATUS; i++)
@@ -1868,7 +2383,7 @@ static void init_main_screen(void)
         set_hidden(status_labels[i], 1);
     }
 
-    lv_obj_t* gear = make_button(parent, SCREEN_W - SIDE_BTN_W, 0, SIDE_BTN_W, TOP_LINE_H, COL_BLACK);
+    lv_obj_t* gear = make_button(parent, SCREEN_W - SIDE_BTN_W, 0, SIDE_BTN_W, TOP_LINE_H, LV_OPA_TRANSP);
     lv_obj_center(make_label(gear, &lv_font_montserrat_30, COL_WHITE, LV_SYMBOL_SETTINGS));
     lv_obj_add_event_cb(gear, gear_event, LV_EVENT_CLICKED, NULL);
 
@@ -1879,18 +2394,19 @@ static void init_main_screen(void)
 
     for (uint8_t i = 0; i < 2; i++)
     {
-        side_btns[i] = make_button(parent, (i == 0) ? 0 : (SCREEN_W - SIDE_BTN_W), TOP_LINE_H, SIDE_BTN_W, SCENE_Y - TOP_LINE_H, COL_BLACK);
-        lv_obj_center(make_label(side_btns[i], &lv_font_montserrat_36, COL_WHITE, (i == 0) ? LV_SYMBOL_LEFT : LV_SYMBOL_RIGHT));
+        side_btns[i] = make_button(parent, (i == 0) ? 0 : (SCREEN_W - SIDE_BTN_W), TOP_LINE_H, SIDE_BTN_W, SIDE_BTN_H, LV_OPA_TRANSP);
+        lv_obj_align(make_label(side_btns[i], &lv_font_montserrat_36, COL_WHITE, (i == 0) ? LV_SYMBOL_LEFT : LV_SYMBOL_RIGHT),
+                     LV_ALIGN_CENTER, 0, NAME_CENTER_Y - TOP_LINE_H - (SIDE_BTN_H / 2));
         lv_obj_add_event_cb(side_btns[i], side_button_event, LV_EVENT_CLICKED, NULL);
     }
 
     lv_obj_t* description = objects.ui_preset_details_text_area;
     clear_panel(description);
-    lv_obj_set_pos(description, (SCREEN_W - NAME_W) / 2, 118);
+    lv_obj_set_pos(description, (SCREEN_W - NAME_W) / 2, 126);
     lv_obj_set_size(description, NAME_W, 36);
     lv_textarea_set_one_line(description, true);
     lv_textarea_set_align(description, LV_TEXT_ALIGN_CENTER);
-    lv_obj_set_style_text_font(description, &ui_font_tubes_22, 0);
+    lv_obj_set_style_text_font(description, &ui_font_room_22, 0);
     lv_obj_set_style_text_color(description, COL_TEXT_DIM, 0);
 
     // bottom: one tile per effect. These live in the Tonex panel, so they are swapped out
@@ -1908,14 +2424,17 @@ static void init_main_screen(void)
     for (uint8_t i = 0; i < NUM_TILES; i++)
     {
         TileWidget* tile = &tiles[i];
-        tile->btn = make_button(panel, i * (SCREEN_W / NUM_TILES), 0, SCREEN_W / NUM_TILES, TILES_H, COL_BLACK);
-        tile->name = make_label(tile->btn, &ui_font_tubes_26, COL_TEXT_OFF, tile_defs[i].name);
-        tile->bar = make_box(tile->btn, 0, 0, 52, 5);
-        lv_obj_set_style_radius(tile->bar, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_opa(tile->bar, LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_color(tile->bar, COL_BAR_OFF, 0);
-        lv_obj_align(tile->name, LV_ALIGN_CENTER, 0, -6);
-        lv_obj_align(tile->bar, LV_ALIGN_CENTER, 0, 22);
+        tile->btn = make_button(panel, i * (SCREEN_W / NUM_TILES), 0, SCREEN_W / NUM_TILES, TILES_H, LV_OPA_TRANSP);
+        tile->name = make_label(tile->btn, &ui_font_room_26, COL_TEXT_OFF, tile_defs[i].name);
+        tile->dot = make_box(tile->btn, 0, 0, 8, 8);
+        lv_obj_set_style_radius(tile->dot, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_border_width(tile->dot, 1, 0);
+        lv_obj_set_style_border_color(tile->dot, COL_TEXT_OFF, 0);
+        lv_obj_set_style_border_color(tile->dot, COL_LIGHT, LV_STATE_CHECKED);
+        lv_obj_set_style_bg_color(tile->dot, COL_LIGHT, LV_STATE_CHECKED);
+        lv_obj_set_style_bg_opa(tile->dot, LV_OPA_COVER, LV_STATE_CHECKED);
+        lv_obj_align(tile->name, LV_ALIGN_CENTER, 0, -8);
+        lv_obj_align(tile->dot, LV_ALIGN_CENTER, 0, 19);
         lv_obj_add_event_cb(tile->btn, tile_event, LV_EVENT_SHORT_CLICKED, (void*)(uintptr_t)i);
         lv_obj_add_event_cb(tile->btn, tile_event, LV_EVENT_LONG_PRESSED, (void*)(uintptr_t)i);
     }
@@ -1925,9 +2444,10 @@ static void init_main_screen(void)
     lv_obj_add_flag(edit_panel, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_bg_opa(edit_panel, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(edit_panel, COL_PANEL, 0);
-    lv_obj_align(make_label(edit_panel, &ui_font_tubes_26, COL_WHITE, "Arrows change the picture. Tap the text to edit it."), LV_ALIGN_LEFT_MID, 24, 0);
-    lv_obj_t* save = make_button(edit_panel, SCREEN_W - 180, 0, 180, TILES_H, COL_GLOW);
-    lv_obj_center(make_label(save, &ui_font_tubes_26, COL_DARK_TEXT, "Save"));
+    lv_obj_align(make_label(edit_panel, &ui_font_room_22, COL_WHITE, "Arrows change the amp. Tap the picture to change\nthe room. Tap the text to edit it."), LV_ALIGN_LEFT_MID, 24, 0);
+    lv_obj_t* save = make_button(edit_panel, SCREEN_W - 180, 0, 180, TILES_H, LV_OPA_COVER);
+    lv_obj_set_style_bg_color(save, COL_LIGHT, 0);
+    lv_obj_center(make_label(save, &ui_font_room_26, COL_DARK_TEXT, "Save"));
     lv_obj_add_event_cb(save, action_save_skin_edit, LV_EVENT_CLICKED, NULL);
     set_hidden(edit_panel, 1);
 
@@ -1957,31 +2477,31 @@ static void init_row(RowWidget* row)
     row->bar = make_box(cont, 0, BAR_Y - HEADER_H, COL_W, BAR_H);
     lv_obj_add_event_cb(row->bar, bar_draw_event, LV_EVENT_DRAW_MAIN, row);
 
-    row->choice = make_label(cont, &ui_font_tubes_34, COL_WHITE, "");
+    row->choice = make_label(cont, &ui_font_room_34, COL_WHITE, "");
     lv_obj_set_width(row->choice, COL_W);
     lv_obj_set_style_text_align(row->choice, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(row->choice, LV_ALIGN_BOTTOM_MID, 0, -244);
 
     // tap the number to type an exact value
-    lv_obj_t* value = make_box(cont, 0, 0, COL_W, BAR_Y - HEADER_H + 40);
+    lv_obj_t* value = make_box(cont, 0, 0, COL_W, BAR_Y - HEADER_H + 30);
     lv_obj_add_flag(value, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(value, value_event, LV_EVENT_CLICKED, row);
-    row->number = make_label(value, &ui_font_tubes_52, COL_WHITE, "");
+    row->number = make_label(value, &ui_font_room_54, COL_WHITE, "");
     lv_obj_align(row->number, LV_ALIGN_CENTER, 0, -14);
 
-    row->name = make_label(cont, &ui_font_tubes_26, COL_WHITE, "");
+    row->name = make_label(cont, &ui_font_room_26, COL_WHITE, "");
     lv_obj_align(row->name, LV_ALIGN_TOP_MID, 0, 282);
-    row->sub = make_label(cont, &ui_font_tubes_22, COL_TEXT_DIM, "");
+    row->sub = make_label(cont, &ui_font_room_22, COL_TEXT_DIM, "");
     lv_obj_align(row->sub, LV_ALIGN_TOP_MID, 0, 314);
 
-    row->down = make_button(cont, 8, 352, 70, 64, COL_PANEL);
-    row->up = make_button(cont, 82, 352, 70, 64, COL_PANEL);
+    row->down = make_button(cont, 8, 352, 70, 64, OPA_BUTTON);
+    row->up = make_button(cont, 82, 352, 70, 64, OPA_BUTTON);
 
     lv_obj_t* btns[2] = {row->down, row->up};
     for (uint8_t i = 0; i < 2; i++)
     {
-        lv_obj_set_style_radius(btns[i], 10, 0);
-        lv_obj_center(make_label(btns[i], &lv_font_montserrat_30, COL_WHITE, ""));
+        lv_obj_set_style_radius(btns[i], 12, 0);
+        lv_obj_center(make_label(btns[i], &lv_font_montserrat_30, COL_WHITE, (i == 0) ? LV_SYMBOL_LEFT : LV_SYMBOL_RIGHT));
         lv_obj_add_event_cb(btns[i], row_button_event, LV_EVENT_SHORT_CLICKED, row);
         lv_obj_add_event_cb(btns[i], row_button_event, LV_EVENT_LONG_PRESSED, row);
         lv_obj_add_event_cb(btns[i], row_button_event, LV_EVENT_LONG_PRESSED_REPEAT, row);
@@ -1997,25 +2517,29 @@ static void init_pages(void)
     lv_obj_set_style_bg_color(page_screen, COL_BLACK, 0);
     lv_obj_clear_flag(page_screen, LV_OBJ_FLAG_SCROLLABLE);
 
+    page_backdrop = make_box(page_screen, 0, 0, SCREEN_W, SCREEN_H);
+    lv_obj_add_event_cb(page_backdrop, backdrop_draw_event, LV_EVENT_COVER_CHECK, NULL);
+    lv_obj_add_event_cb(page_backdrop, backdrop_draw_event, LV_EVENT_DRAW_MAIN, NULL);
+
     for (uint8_t i = 0; i < NUM_ROWS; i++)
     {
         init_row(&rows[i]);
     }
 
     // header: done, page, options
-    lv_obj_t* done = make_button(page_screen, 0, 0, 108, HEADER_H, COL_BLACK);
-    lv_obj_center(make_label(done, &ui_font_tubes_26, COL_GLOW, "Done"));
+    lv_obj_t* done = make_button(page_screen, 0, 0, 108, HEADER_H, LV_OPA_TRANSP);
+    lv_obj_center(make_label(done, &ui_font_room_26, COL_LIGHT, "Done"));
     lv_obj_add_event_cb(done, done_event, LV_EVENT_CLICKED, NULL);
 
-    lv_obj_t* previous = make_button(page_screen, 108, 0, 60, HEADER_H, COL_BLACK);
+    lv_obj_t* previous = make_button(page_screen, 108, 0, 60, HEADER_H, LV_OPA_TRANSP);
     lv_obj_center(make_label(previous, &lv_font_montserrat_30, COL_WHITE, LV_SYMBOL_LEFT));
     lv_obj_add_event_cb(previous, page_step_event, LV_EVENT_CLICKED, (void*)(intptr_t)-1);
 
     lv_obj_t* title = make_box(page_screen, 168, 0, 110, HEADER_H);
-    page_title = make_label(title, &ui_font_tubes_34, COL_WHITE, "");
-    lv_obj_center(page_title);
+    page_title = make_label(title, &ui_font_room_34, COL_WHITE, "");
+    lv_obj_align(page_title, LV_ALIGN_CENTER, 0, 2);
 
-    lv_obj_t* next = make_button(page_screen, 278, 0, 60, HEADER_H, COL_BLACK);
+    lv_obj_t* next = make_button(page_screen, 278, 0, 60, HEADER_H, LV_OPA_TRANSP);
     lv_obj_center(make_label(next, &lv_font_montserrat_30, COL_WHITE, LV_SYMBOL_RIGHT));
     lv_obj_add_event_cb(next, page_step_event, LV_EVENT_CLICKED, (void*)(intptr_t)1);
 
@@ -2026,10 +2550,12 @@ static void init_pages(void)
 
     for (uint8_t i = 0; i < NUM_FOOTER_BTNS; i++)
     {
-        footer[i].btn = make_button(options, 0, 0, LV_SIZE_CONTENT, 46, COL_PANEL);
+        footer[i].btn = make_button(options, 0, 0, LV_SIZE_CONTENT, 44, OPA_BUTTON);
+        lv_obj_set_style_bg_color(footer[i].btn, COL_LIGHT, LV_STATE_CHECKED);
+        lv_obj_set_style_bg_opa(footer[i].btn, LV_OPA_COVER, LV_STATE_CHECKED);
         lv_obj_set_style_radius(footer[i].btn, 10, 0);
         lv_obj_set_style_pad_hor(footer[i].btn, 9, 0);
-        footer[i].label = make_label(footer[i].btn, &ui_font_tubes_22, COL_TEXT_DIM, "");
+        footer[i].label = make_label(footer[i].btn, &ui_font_room_22, COL_TEXT_DIM, "");
         lv_obj_align(footer[i].label, LV_ALIGN_LEFT_MID, 0, 0);
         lv_obj_add_event_cb(footer[i].btn, footer_event, LV_EVENT_CLICKED, &footer[i]);
     }
@@ -2040,7 +2566,7 @@ static void init_pages(void)
     lv_obj_set_style_bg_opa(entry_panel, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(entry_panel, COL_BLACK, 0);
 
-    entry_title = make_label(entry_panel, &ui_font_tubes_26, COL_WHITE, "");
+    entry_title = make_label(entry_panel, &ui_font_room_26, COL_WHITE, "");
     lv_obj_set_pos(entry_title, 24, 30);
 
     entry_text = lv_textarea_create(entry_panel);
@@ -2049,7 +2575,7 @@ static void init_pages(void)
     lv_textarea_set_accepted_chars(entry_text, "0123456789.-+");
     lv_obj_set_pos(entry_text, 500, 12);
     lv_obj_set_width(entry_text, 276);
-    lv_obj_set_style_text_font(entry_text, &ui_font_tubes_46, 0);
+    lv_obj_set_style_text_font(entry_text, &ui_font_room_42, 0);
 
     lv_obj_t* keyboard = lv_keyboard_create(entry_panel);
     lv_keyboard_set_mode(keyboard, LV_KEYBOARD_MODE_NUMBER);
@@ -2069,7 +2595,7 @@ static void init_pages(void)
 * RETURN:      
 * NOTES:       
 *****************************************************************************/
-void ui_tubes_init(void)
+void ui_room_init(void)
 {
     ESP_LOGI(TAG, "Init");
 
@@ -2078,18 +2604,22 @@ void ui_tubes_init(void)
 
     fill_timer = lv_timer_create(fill_timer_cb, FILL_PERIOD_MS, NULL);
 
+    save_timer = lv_timer_create(save_timer_cb, ROOM_SAVE_MS, NULL);
+    lv_timer_pause(save_timer);
+    load_saved_rooms();
+
+    init_scene();
     init_main_screen();
-    load_saved_scene();
     init_pages();
-    ui_tubes_set_preset_text("");
+    ui_room_set_preset_text("");
 
     // this runs in the start up task, which has a small stack. The first refresh is
     // left to the display task, before it draws anything
-    lv_timer_create(glow_timer_cb, GLOW_PERIOD_MS, NULL);
+    lv_timer_create(light_timer_cb, LIGHT_PERIOD_MS, NULL);
     lv_timer_ready(lv_timer_create(sync_timer_cb, SYNC_PERIOD_MS, NULL));
 }
 
-void ui_tubes_refresh(void)
+void ui_room_refresh(void)
 {
     if (sync_values())
     {
@@ -2097,15 +2627,15 @@ void ui_tubes_refresh(void)
     }
 }
 
-void ui_tubes_show_pages(void)
+void ui_room_show_pages(void)
 {
     refresh_pages();
     lv_scr_load_anim(page_screen, LV_SCR_LOAD_ANIM_FADE_IN, 0, 0, false);
 }
 
-void ui_tubes_open_page(uint8_t page)
+void ui_room_open_page(uint8_t page)
 {
-    if (page >= TUBES_PAGE_LAST)
+    if (page >= ROOM_PAGE_LAST)
     {
         return;
     }
@@ -2114,7 +2644,7 @@ void ui_tubes_open_page(uint8_t page)
     {
         current_page = page;
 
-        // the tubes light up from empty
+        // the bars fill from empty
         for (uint8_t i = 0; i < NUM_ROWS; i++)
         {
             rows[i].def.param = PARAM_NONE;
@@ -2125,7 +2655,7 @@ void ui_tubes_open_page(uint8_t page)
 
     if (lv_scr_act() != page_screen)
     {
-        ui_tubes_show_pages();
+        ui_room_show_pages();
     }
 }
 
@@ -2146,9 +2676,9 @@ static void slide_name(int dir)
     lv_anim_start(&anim);
 }
 
-void ui_tubes_set_preset_text(const char* text)
+void ui_room_set_preset_text(const char* text)
 {
-    static const lv_font_t* const fonts[] = {&ui_font_tubes_82, &ui_font_tubes_64, &ui_font_tubes_46};
+    static const lv_font_t* const fonts[] = {&ui_font_room_68, &ui_font_room_54, &ui_font_room_42};
     char number[24];
     const char* name = text;
     const char* separator = strstr(text, ": ");
@@ -2165,11 +2695,10 @@ void ui_tubes_set_preset_text(const char* text)
 
         if (new_number != preset_number)
         {
-            // the name slides in from the side of the button pressed, and the tubes go dark and warm up
+            // the name slides in from the side of the button pressed, and the light comes up again
             slide_name((new_number > preset_number) ? 1 : -1);
             preset_number = new_number;
-            preset_changed = 1;
-            preset_change_tick = lv_tick_get();
+            start_warming();
         }
     }
     set_hidden(preset_number_label, lv_label_get_text(preset_number_label)[0] == 0);
@@ -2200,7 +2729,7 @@ void ui_tubes_set_preset_text(const char* text)
     lv_obj_set_pos(label, (SCREEN_W - NAME_W) / 2, NAME_CENTER_Y - (font->line_height / 2));
 }
 
-void ui_tubes_set_edit_mode(uint8_t enable)
+void ui_room_set_edit_mode(uint8_t enable)
 {
     edit_mode = enable;
 
@@ -2210,11 +2739,14 @@ void ui_tubes_set_edit_mode(uint8_t enable)
     set_hidden(objects.ui_ok_tick, 1);
     set_hidden(edit_panel, !enable);
 
-    // the picture must be visible to change it
-    show_scene(enable ? SCENE_AMP : saved_scene_id);
-
     for (uint8_t i = 0; i < 2; i++)
     {
-        lv_obj_set_style_text_color(lv_obj_get_child(side_btns[i], 0), enable ? COL_GLOW : COL_WHITE, 0);
+        lv_obj_set_style_text_color(lv_obj_get_child(side_btns[i], 0), enable ? COL_LIGHT : COL_WHITE, 0);
     }
+}
+
+void ui_room_set_skin(uint16_t index)
+{
+    skin_index = index;
+    skin_changed = 1;
 }
