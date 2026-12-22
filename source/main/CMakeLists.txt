@@ -60,10 +60,15 @@ if(CONFIG_TONEX_CONTROLLER_HARDWARE_PLATFORM_WAVESHARE_43B OR CONFIG_TONEX_CONTR
                            "ui_generated_800x480land/ui_image_cab_off.c" "ui_generated_800x480land/ui_image_cab_on.c" "ui_generated_800x480land/ui_image_cab_disabled.c"
                            "ui_generated_800x480land/ui_image_skin_jcm.c")
 
-    if(CONFIG_TONEX_CONTROLLER_STAGE_UI)
-        target_sources(${COMPONENT_LIB} PRIVATE "ui_stage/ui_stage.c"
-                           "ui_stage/fonts/ui_font_stage_26.c" "ui_stage/fonts/ui_font_stage_30.c" "ui_stage/fonts/ui_font_stage_48.c"
-                           "ui_stage/fonts/ui_font_stage_64.c" "ui_stage/fonts/ui_font_stage_96.c")
+    if(CONFIG_TONEX_CONTROLLER_TUBES_UI)
+        target_sources(${COMPONENT_LIB} PRIVATE "ui_tubes/ui_tubes.c"
+                           "ui_tubes/fonts/ui_font_tubes_22.c" "ui_tubes/fonts/ui_font_tubes_26.c" "ui_tubes/fonts/ui_font_tubes_34.c"
+                           "ui_tubes/fonts/ui_font_tubes_46.c" "ui_tubes/fonts/ui_font_tubes_52.c" "ui_tubes/fonts/ui_font_tubes_64.c"
+                           "ui_tubes/fonts/ui_font_tubes_82.c")
+
+        foreach(picture five_off five_on amp_off amp_on bar_off bar_on)
+            target_add_binary_data(${COMPONENT_LIB} "ui_tubes/images/${picture}.jpg" BINARY)
+        endforeach()
     endif()
 endif()
 

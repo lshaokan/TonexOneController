@@ -125,14 +125,16 @@ menu "Tonex Controller Configuration"
         help
             Sets if the screen defaults to 180 degree rotation
         
-    config TONEX_CONTROLLER_STAGE_UI
-        bool "Use the Stage look (800x480 displays only)"
+    config TONEX_CONTROLLER_TUBES_UI
+        bool "Use the Tubes look (800x480 displays only)"
         depends on TONEX_CONTROLLER_DISPLAY_FULL_UI && TONEX_CONTROLLER_HAS_TOUCH
+        select LV_USE_SJPG
         default "n"
         help
-            High contrast main screen, and effect pages where every control moves
-            in steps using large arrow buttons instead of sliders. Only for
-            platforms that use the 800x480 screens.
+            Main screen with glowing amp tubes that follow the gain and tempo, and
+            effect pages where every control moves in steps using arrow buttons
+            instead of sliders. Only for platforms that use the 800x480 screens.
+            Needs about 1 MB of free PSRAM.
 
     config TONEX_CONTROLLER_RESTART_ON_MODELLER_DISCONNECT
         bool "Restart controller when the amp modeller is unplugged"

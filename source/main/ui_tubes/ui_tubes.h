@@ -1,5 +1,5 @@
 /*
- "Stage" look for the 800x480 displays.
+ "Tubes" look for the 800x480 displays.
 
  High contrast main screen plus effect pages where every control moves in
  steps using large arrow buttons, instead of free-running sliders.
@@ -17,8 +17,8 @@
  limitations under the License.
 */
 
-#ifndef _UI_STAGE_H
-#define _UI_STAGE_H
+#ifndef _UI_TUBES_H
+#define _UI_TUBES_H
 
 #ifdef __cplusplus
 extern "C" {
@@ -27,38 +27,38 @@ extern "C" {
 #include <stdint.h>
 #include "lvgl.h"
 
-enum StagePages
+enum TubesPages
 {
-    STAGE_PAGE_GATE,
-    STAGE_PAGE_COMP,
-    STAGE_PAGE_AMP,
-    STAGE_PAGE_EQ,
-    STAGE_PAGE_MOD,
-    STAGE_PAGE_DELAY,
-    STAGE_PAGE_REVERB,
-    STAGE_PAGE_GLOBAL,
-    STAGE_PAGE_LAST
+    TUBES_PAGE_GATE,
+    TUBES_PAGE_COMP,
+    TUBES_PAGE_AMP,
+    TUBES_PAGE_EQ,
+    TUBES_PAGE_MOD,
+    TUBES_PAGE_DELAY,
+    TUBES_PAGE_REVERB,
+    TUBES_PAGE_GLOBAL,
+    TUBES_PAGE_LAST
 };
 
 // All of these must be called with the LVGL lock held (i.e. from the display task)
 
 // restyle the main screen and create the effect pages. Call once, after ui_init()
-void ui_stage_init(void);
+void ui_tubes_init(void);
 
 // copy the current Tonex parameter values to the screen
-void ui_stage_refresh(void);
+void ui_tubes_refresh(void);
 
 // show the effect pages, on the page last used
-void ui_stage_show_pages(void);
+void ui_tubes_show_pages(void);
 
 // show the effect pages, on a specific page
-void ui_stage_open_page(uint8_t page);
+void ui_tubes_open_page(uint8_t page);
 
 // set the preset name. Text is "<number>: <name>"
-void ui_stage_set_preset_text(const char* text);
+void ui_tubes_set_preset_text(const char* text);
 
 // enter or leave the edit mode for the amp picture and description
-void ui_stage_set_edit_mode(uint8_t enable);
+void ui_tubes_set_edit_mode(uint8_t enable);
 
 #ifdef __cplusplus
 } /*extern "C"*/
