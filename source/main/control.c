@@ -2024,11 +2024,19 @@ uint8_t* control_get_pc_map(void)
 *****************************************************************************/
 void control_set_skin_next(void)
 {
-    if (ControlData.ConfigData.SkinConfig.SkinIndex[ControlData.PresetIndex] < (SKIN_MAX - 1))
+    uint8_t* skin_index = &ControlData.ConfigData.SkinConfig.SkinIndex[ControlData.PresetIndex];
+
+    if (*skin_index < (SKIN_MAX - 1))
     {
-        ControlData.ConfigData.SkinConfig.SkinIndex[ControlData.PresetIndex]++;
-        control_set_amp_skin_index(ControlData.ConfigData.SkinConfig.SkinIndex[ControlData.PresetIndex]);
+        (*skin_index)++;
     }
+    else
+    {
+        // wrap around
+        *skin_index = 0;
+    }
+
+    control_set_amp_skin_index(*skin_index);
 }
 
 /****************************************************************************
@@ -2040,12 +2048,19 @@ void control_set_skin_next(void)
 *****************************************************************************/
 void control_set_skin_previous(void)
 {
-    if (ControlData.ConfigData.SkinConfig.SkinIndex[ControlData.PresetIndex] > 0)
+    uint8_t* skin_index = &ControlData.ConfigData.SkinConfig.SkinIndex[ControlData.PresetIndex];
+
+    if (*skin_index > 0)
     {
-        ControlData.ConfigData.SkinConfig.SkinIndex[ControlData.PresetIndex]--;
-    
-        control_set_amp_skin_index(ControlData.ConfigData.SkinConfig.SkinIndex[ControlData.PresetIndex]);
+        (*skin_index)--;
     }
+    else
+    {
+        // wrap around
+        *skin_index = SKIN_MAX - 1;
+    }
+
+    control_set_amp_skin_index(*skin_index);
 }
 
 /****************************************************************************
