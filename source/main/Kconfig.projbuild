@@ -125,6 +125,15 @@ menu "Tonex Controller Configuration"
         help
             Sets if the screen defaults to 180 degree rotation
         
+    config TONEX_CONTROLLER_STAGE_UI
+        bool "Use the Stage look (800x480 displays only)"
+        depends on TONEX_CONTROLLER_DISPLAY_FULL_UI && TONEX_CONTROLLER_HAS_TOUCH
+        default "n"
+        help
+            High contrast main screen, and effect pages where every control moves
+            in steps using large arrow buttons instead of sliders. Only for
+            platforms that use the 800x480 screens.
+
     config TONEX_CONTROLLER_RESTART_ON_MODELLER_DISCONNECT
         bool "Restart controller when the amp modeller is unplugged"
         default "y"

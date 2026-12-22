@@ -59,6 +59,12 @@ if(CONFIG_TONEX_CONTROLLER_HARDWARE_PLATFORM_WAVESHARE_43B OR CONFIG_TONEX_CONTR
                            "ui_generated_800x480land/ui_image_dst_off.c" "ui_generated_800x480land/ui_image_dst_on.c"
                            "ui_generated_800x480land/ui_image_cab_off.c" "ui_generated_800x480land/ui_image_cab_on.c" "ui_generated_800x480land/ui_image_cab_disabled.c"
                            "ui_generated_800x480land/ui_image_skin_jcm.c")
+
+    if(CONFIG_TONEX_CONTROLLER_STAGE_UI)
+        target_sources(${COMPONENT_LIB} PRIVATE "ui_stage/ui_stage.c"
+                           "ui_stage/fonts/ui_font_stage_26.c" "ui_stage/fonts/ui_font_stage_30.c" "ui_stage/fonts/ui_font_stage_48.c"
+                           "ui_stage/fonts/ui_font_stage_64.c" "ui_stage/fonts/ui_font_stage_96.c")
+    endif()
 endif()
 
 if(CONFIG_TONEX_CONTROLLER_HARDWARE_PLATFORM_WAVESHARE_35B OR CONFIG_TONEX_CONTROLLER_HARDWARE_PLATFORM_JC3248W535 OR CONFIG_TONEX_CONTROLLER_HARDWARE_PLATFORM_PIRATE_MIDI_POLAR_MAX_V2)

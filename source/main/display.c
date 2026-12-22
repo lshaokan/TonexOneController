@@ -77,6 +77,9 @@ limitations under the License.
 #include "LP5562.h"
 #include "tonex_params.h"
 #include "platform_common.h"
+#if CONFIG_TONEX_CONTROLLER_STAGE_UI
+    #include "ui_stage/ui_stage.h"
+#endif
 
 static const char *TAG = "app_display";
 
@@ -583,7 +586,11 @@ void action_show_settings_page(lv_event_t * e)
         case AMP_MODELLER_TONEX_PLUG:
         default:
         {
+#if CONFIG_TONEX_CONTROLLER_STAGE_UI
+            ui_stage_show_pages();
+#else
             lv_scr_load_anim(objects.settings, LV_SCR_LOAD_ANIM_FADE_IN, 0, 0, false);
+#endif
         } break;
 
         case AMP_MODELLER_VALETON_GP5:
@@ -613,6 +620,10 @@ void action_enable_skin_edit(lv_event_t * e)
     lv_obj_add_flag(objects.ui_bpm_title_label, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(objects.ui_bpm_value_label, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(objects.ui_bpm_indicator, LV_OBJ_FLAG_HIDDEN);
+
+#if CONFIG_TONEX_CONTROLLER_STAGE_UI
+    ui_stage_set_edit_mode(1);
+#endif
 }
 
 /****************************************************************************
@@ -646,6 +657,10 @@ void action_save_skin_edit(lv_event_t * e)
         lv_obj_clear_flag(objects.ui_bpm_indicator, LV_OBJ_FLAG_HIDDEN);
     }
 #endif    
+
+#if CONFIG_TONEX_CONTROLLER_STAGE_UI
+    ui_stage_set_edit_mode(0);
+#endif
 }
 
 /****************************************************************************
@@ -1488,6 +1503,9 @@ static  __attribute__((unused)) uint8_t update_ui_element(tUIUpdate* update)
 
 #if CONFIG_TONEX_CONTROLLER_DISPLAY_FULL_UI            
             updateIconOrder();
+#endif
+#if CONFIG_TONEX_CONTROLLER_STAGE_UI
+            ui_stage_refresh();
 #endif              
         } break;
 
@@ -1691,7 +1709,16 @@ static  __attribute__((unused)) uint8_t update_ui_element(tUIUpdate* update)
 
         case UI_ACTION_SET_LABEL_TEXT:
         {
-#if CONFIG_TONEX_CONTROLLER_DISPLAY_FULL_UI
+#if CONFIG_TONEX_CONTROLLER_STAGE_UI
+            if (element_1 == objects.ui_preset_heading_label)
+            {
+                ui_stage_set_preset_text(update->Text);
+            }
+            else
+            {
+                lv_label_set_text(element_1, update->Text);
+            }
+#elif CONFIG_TONEX_CONTROLLER_DISPLAY_FULL_UI
             lv_label_set_text(element_1, update->Text);
 #elif CONFIG_TONEX_CONTROLLER_DISPLAY_SMALL
             if (element_1 == objects.ui_preset_heading_label)
@@ -2056,6 +2083,10 @@ void display_init(i2c_master_bus_handle_t bus_handle, SemaphoreHandle_t I2CMutex
     // init GUI
     ESP_LOGI(TAG, "Init UI");
     ui_init();
+
+#if CONFIG_TONEX_CONTROLLER_STAGE_UI
+    ui_stage_init();
+#endif
 
     // init mem
     memset((void*)&msgbox_data, 0, sizeof(msgbox_data));
