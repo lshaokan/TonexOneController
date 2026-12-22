@@ -54,7 +54,12 @@ files = [
         "mxrsgorg.bin",     # PEDAL_SKIN_MXRSINGLEORANGE,
         "mxrsngwh.bin",     # PEDAL_SKIN_MXRSINGLEWHITE,
         "mxrsngyl.bin",     # PEDAL_SKIN_MXRSINGLEYELLOW,
-        "ratyell.bin"       # PEDAL_SKIN_RATYELLOW,
+        "ratyell.bin",      # PEDAL_SKIN_RATYELLOW,
+        "revvd25b.bin",     # AMP_SKIN_REVVD25BLACK,
+        "revvd25s.bin",     # AMP_SKIN_REVVD25SILVER,
+        "revvd40.bin",      # AMP_SKIN_REVVD40,
+        "chimera.bin",      # AMP_SKIN_BENSONCHIMERA,
+        "hc30.bin",         # AMP_SKIN_MATCHLESSHC30,
     ]
 output_bin = "skins.bin"
 

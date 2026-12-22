@@ -76,6 +76,13 @@ enum Skins
     PEDAL_SKIN_MXRSINGLEYELLOW,
     PEDAL_SKIN_RATYELLOW,
 
+    // More amps. Added after the pedals so skin indexes already saved by users don't change
+    AMP_SKIN_REVVD25BLACK,
+    AMP_SKIN_REVVD25SILVER,
+    AMP_SKIN_REVVD40,
+    AMP_SKIN_BENSONCHIMERA,
+    AMP_SKIN_MATCHLESSHC30,
+
     SKIN_MAX        // must be last
 };
 
