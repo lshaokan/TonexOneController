@@ -55,18 +55,11 @@ files = [
         "mxrsngwh.bin",     # PEDAL_SKIN_MXRSINGLEWHITE,
         "mxrsngyl.bin",     # PEDAL_SKIN_MXRSINGLEYELLOW,
         "ratyell.bin",      # PEDAL_SKIN_RATYELLOW,
-        "emerald.bin",      # AMP_SKIN_EMERALD,
-        "blonde.bin",       # AMP_SKIN_BLONDE,
-        "seafoam.bin",      # AMP_SKIN_SEAFOAM,
-        "snake.bin",        # AMP_SKIN_SNAKESKIN,
-        "tubeamp.bin",      # AMP_SKIN_TUBECHASSIS,
-        "lunchbox.bin",     # AMP_SKIN_LUNCHBOX,
-        "suede.bin",        # AMP_SKIN_SUEDE,
-        "radio.bin",        # AMP_SKIN_RADIO,
-        "sparkle.bin",      # AMP_SKIN_BLUESPARKLE,
-        "diamond.bin",      # AMP_SKIN_DIAMOND,
-        "carbon.bin",       # AMP_SKIN_CARBON,
-        "copper.bin",       # AMP_SKIN_COPPER,
+        "revvd25b.bin",     # AMP_SKIN_REVVD25BLACK,
+        "revvd25s.bin",     # AMP_SKIN_REVVD25SILVER,
+        "revvd40.bin",      # AMP_SKIN_REVVD40,
+        "chimera.bin",      # AMP_SKIN_BENSONCHIMERA,
+        "hc30.bin",         # AMP_SKIN_MATCHLESSHC30,
     ]
 output_bin = "skins.bin"
 
