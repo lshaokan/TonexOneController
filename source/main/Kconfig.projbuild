@@ -125,6 +125,17 @@ menu "Tonex Controller Configuration"
         help
             Sets if the screen defaults to 180 degree rotation
         
+    config TONEX_CONTROLLER_ROOM_UI
+        bool "Use the Room look (800x480 displays only)"
+        depends on TONEX_CONTROLLER_DISPLAY_FULL_UI && TONEX_CONTROLLER_HAS_TOUCH
+        select LV_USE_SJPG
+        default "n"
+        help
+            Main screen with the amp standing in a room, with light that follows the
+            gain and tempo, and effect pages where every control moves in steps using
+            arrow buttons instead of sliders. Only for platforms that use the 800x480
+            screens. Needs about 1.4 MB of free PSRAM, and the rooms in skins.bin.
+
     config TONEX_CONTROLLER_RESTART_ON_MODELLER_DISCONNECT
         bool "Restart controller when the amp modeller is unplugged"
         default "y"

@@ -54,8 +54,22 @@ files = [
         "mxrsgorg.bin",     # PEDAL_SKIN_MXRSINGLEORANGE,
         "mxrsngwh.bin",     # PEDAL_SKIN_MXRSINGLEWHITE,
         "mxrsngyl.bin",     # PEDAL_SKIN_MXRSINGLEYELLOW,
-        "ratyell.bin"       # PEDAL_SKIN_RATYELLOW,
+        "ratyell.bin",      # PEDAL_SKIN_RATYELLOW,
+        "revvd25b.bin",     # AMP_SKIN_REVVD25BLACK,
+        "revvd25s.bin",     # AMP_SKIN_REVVD25SILVER,
+        "revvd40.bin",      # AMP_SKIN_REVVD40,
+        "chimera.bin",      # AMP_SKIN_BENSONCHIMERA,
+        "hc30.bin",         # AMP_SKIN_MATCHLESSHC30,
     ]
+
+# The Room look (ui_room.c) has its pictures after the skins, at a fixed position
+ROOMS_FIRST_INDEX = 60
+rooms = ["../rooms/%s_%s.bin" % (room, amp)
+         for room in ("practice", "daylight", "studio", "liveroom")
+         for amp in ("empty", "chimera", "d25s", "d25b", "d40", "hc30")]
+
+files += [None] * (ROOMS_FIRST_INDEX - len(files)) + rooms
+
 output_bin = "skins.bin"
 
 # TOC entry format: offset (4 bytes), size (4 bytes)
@@ -76,6 +90,10 @@ def main():
     toc = []
     current_offset = TOC_SIZE  # Start data after TOC
     for f in files:
+        if f is None:
+            # unused index
+            toc.append((0, 0))
+            continue
         if not os.path.exists(f):
             raise FileNotFoundError("File not found %s", f)
         size = os.path.getsize(f)
@@ -101,6 +119,10 @@ def main():
             if file_count == max_files:
                 break
                 
+            if f is None:
+                file_count += 1
+                continue
+
             with open(f, "rb") as infile:
                 out.write(infile.read())
                 

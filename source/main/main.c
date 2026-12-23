@@ -60,6 +60,7 @@ limitations under the License.
 #include "display.h"
 #include "footswitches.h"
 #include "control.h"
+#include "restart_info.h"
 #include "midi_control.h"
 #include "CH422G.h"
 #include "LP5562.h"
@@ -231,6 +232,9 @@ static __attribute__((unused)) void list_files(const char *path)
 void app_main(void)
 {
     ESP_LOGI(TAG, "ToneX One Controller App start");
+
+    // find out if this was an unexpected restart
+    restart_info_init();
 
     // load the config first
     control_load_config();

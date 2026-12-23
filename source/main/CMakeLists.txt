@@ -1,4 +1,4 @@
-idf_component_register(SRCS "platform_ws35.c" "usb_tonex_plug.c" "usb_tonex_one_plus.c" "platform_pirate_pro_169.c" "platform_pirate_max35.c" "valeton_params.c" "midi_control.c" "control.c" "footswitches.c" "CH422G.c" "display.c" "main.c" "tonex_params.c" "SX1509.c" "display_tonex.c" "display_valeton.c"
+idf_component_register(SRCS "platform_ws35.c" "usb_tonex_plug.c" "usb_tonex_one_plus.c" "platform_pirate_pro_169.c" "platform_pirate_max35.c" "valeton_params.c" "midi_control.c" "control.c" "preset_skin.c" "skin_store.c" "restart_info.c" "footswitches.c" "CH422G.c" "display.c" "main.c" "tonex_params.c" "SX1509.c" "display_tonex.c" "display_valeton.c"
                             "usb_comms.c" "usb_tonex_one.c" "usb_tonex_common.c" "usb_tonex.c" "usb_valeton_gp5.c" "usb_midi_device.c" "CH422G.c" "midi_serial.c" "wifi_config.c" "leds.c" "midi_helper.c" "midi_helper_tonex.c" "midi_helper_valeton.c" "LP5562.c"
                             "platform_devkitc.c" "platform_lgtdisps3.c" "platform_m5atoms3r.c" "platform_ws19t.c" "platform_ws43.c" "platform_wszero.c" "platform_ws169.c" 
                             "platform_ws35b.c" "platform_jc3248w.c" "platform_ws7.c" "platform_jc4880p4.c" "platform_ws7b.c" "platform_ws43c.c" "CH32V003.c" "ws_io_extension.c"
@@ -59,6 +59,12 @@ if(CONFIG_TONEX_CONTROLLER_HARDWARE_PLATFORM_WAVESHARE_43B OR CONFIG_TONEX_CONTR
                            "ui_generated_800x480land/ui_image_dst_off.c" "ui_generated_800x480land/ui_image_dst_on.c"
                            "ui_generated_800x480land/ui_image_cab_off.c" "ui_generated_800x480land/ui_image_cab_on.c" "ui_generated_800x480land/ui_image_cab_disabled.c"
                            "ui_generated_800x480land/ui_image_skin_jcm.c")
+
+    if(CONFIG_TONEX_CONTROLLER_ROOM_UI)
+        target_sources(${COMPONENT_LIB} PRIVATE "ui_room/ui_room.c"
+                           "ui_room/fonts/ui_font_room_22.c" "ui_room/fonts/ui_font_room_26.c" "ui_room/fonts/ui_font_room_34.c"
+                           "ui_room/fonts/ui_font_room_42.c" "ui_room/fonts/ui_font_room_54.c" "ui_room/fonts/ui_font_room_68.c")
+    endif()
 endif()
 
 if(CONFIG_TONEX_CONTROLLER_HARDWARE_PLATFORM_WAVESHARE_35B OR CONFIG_TONEX_CONTROLLER_HARDWARE_PLATFORM_JC3248W535 OR CONFIG_TONEX_CONTROLLER_HARDWARE_PLATFORM_PIRATE_MIDI_POLAR_MAX_V2)
@@ -176,3 +182,8 @@ if(CONFIG_TONEX_CONTROLLER_HARDWARE_PLATFORM_M5ATOMS3R)
 endif()
 
 target_compile_options(${COMPONENT_LIB} PRIVATE -Werror)
+
+# restart_info.c saves where a fault happened before the normal handling of it
+if(CONFIG_IDF_TARGET_ARCH_XTENSA)
+   target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")
+endif()
