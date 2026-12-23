@@ -35,6 +35,7 @@ limitations under the License.
 #include "sys/param.h"
 #include "main.h"
 #include "control.h"
+#include "preset_skin.h"
 #include "usb_comms.h"
 #include "usb/usb_host.h"
 #include "usb_tonex_one.h"
@@ -282,6 +283,7 @@ static uint8_t SaveUserData(void);
 static uint8_t LoadUserData(void);
 static uint8_t SavePresetUserText(uint16_t preset_index, char* text);
 static uint8_t LoadPresetUserText(uint16_t preset_index, char* text);
+static uint8_t GetCurrentSkin(void);
 static void DumpUserConfig(void);
 static uint8_t MigrateUserData(void);
 static void UpdateFootswitchLeds(void);
@@ -436,7 +438,7 @@ static uint8_t process_control_command(tControlMessage* message)
             // update UI
             UI_SetPresetLabel(PresetIndexForOrderValue(message->Value), ControlData.PresetNames[message->Value]);
 
-            UI_SetAmpSkin(ControlData.ConfigData.SkinConfig.SkinIndex[ControlData.PresetIndex]);
+            UI_SetAmpSkin(GetCurrentSkin());
 
             char preset_user_text[MAX_PRESET_USER_TEXT_LENGTH] = {0};
             
@@ -491,11 +493,11 @@ static uint8_t process_control_command(tControlMessage* message)
 
         case EVENT_SET_AMP_SKIN:
         {            
-            ControlData.ConfigData.SkinConfig.SkinIndex[ControlData.PresetIndex] = message->Value;
+            ControlData.ConfigData.SkinConfig.SkinIndex[ControlData.PresetIndex] = preset_skin_to_saved(message->Value);
 
 #if CONFIG_TONEX_CONTROLLER_HAS_DISPLAY
             // update UI
-            UI_SetAmpSkin(ControlData.ConfigData.SkinConfig.SkinIndex[ControlData.PresetIndex]);
+            UI_SetAmpSkin(GetCurrentSkin());
 #endif                 
         } break;
 
@@ -2024,19 +2026,20 @@ uint8_t* control_get_pc_map(void)
 *****************************************************************************/
 void control_set_skin_next(void)
 {
-    uint8_t* skin_index = &ControlData.ConfigData.SkinConfig.SkinIndex[ControlData.PresetIndex];
+    uint8_t skin_index = GetCurrentSkin();
 
-    if (*skin_index < (SKIN_MAX - 1))
+    if (skin_index < (SKIN_MAX - 1))
     {
-        (*skin_index)++;
+        skin_index++;
     }
     else
     {
         // wrap around
-        *skin_index = 0;
+        skin_index = 0;
     }
 
-    control_set_amp_skin_index(*skin_index);
+    ControlData.ConfigData.SkinConfig.SkinIndex[ControlData.PresetIndex] = preset_skin_to_saved(skin_index);
+    control_set_amp_skin_index(skin_index);
 }
 
 /****************************************************************************
@@ -2048,19 +2051,20 @@ void control_set_skin_next(void)
 *****************************************************************************/
 void control_set_skin_previous(void)
 {
-    uint8_t* skin_index = &ControlData.ConfigData.SkinConfig.SkinIndex[ControlData.PresetIndex];
+    uint8_t skin_index = GetCurrentSkin();
 
-    if (*skin_index > 0)
+    if (skin_index > 0)
     {
-        (*skin_index)--;
+        skin_index--;
     }
     else
     {
         // wrap around
-        *skin_index = SKIN_MAX - 1;
+        skin_index = SKIN_MAX - 1;
     }
 
-    control_set_amp_skin_index(*skin_index);
+    ControlData.ConfigData.SkinConfig.SkinIndex[ControlData.PresetIndex] = preset_skin_to_saved(skin_index);
+    control_set_amp_skin_index(skin_index);
 }
 
 /****************************************************************************
@@ -2638,6 +2642,18 @@ static uint8_t SavePresetUserText(uint16_t preset_index, char* text)
     }
 
     return result;
+}
+
+/****************************************************************************
+* NAME:        
+* DESCRIPTION: The skin of the current preset. Follows its name, unless the user chose one
+* PARAMETERS:  
+* RETURN:      
+* NOTES:       
+*****************************************************************************/
+static uint8_t GetCurrentSkin(void)
+{
+    return preset_skin_get(ControlData.ConfigData.SkinConfig.SkinIndex[ControlData.PresetIndex], ControlData.PresetNames[ControlData.PresetIndex]);
 }
 
 /****************************************************************************
