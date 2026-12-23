@@ -79,6 +79,7 @@ limitations under the License.
 #include "platform_common.h"
 #if CONFIG_TONEX_CONTROLLER_ROOM_UI
     #include "ui_room/ui_room.h"
+    #include "skin_store.h"
 #endif
 
 static const char *TAG = "app_display";
@@ -98,6 +99,7 @@ static const char *TAG = "app_display";
 #define I2C_MASTER_TIMEOUT_MS           1000
 #define MAX_UI_TEXT                     130
 #define MAX_SKIN_IMAGES                 100
+#define UI_UPDATE_QUEUE_SIZE            20
 #define SKIN_PARTITION_TYPE             0x40
 #define SKIN_PARTITION_NAME             "skins"
 #define SLIDER_STOP_DELAY               225   // msec
@@ -1285,6 +1287,19 @@ static void ui_load_skin_toc(void)
 *****************************************************************************/
 static uint32_t ui_get_skin_image(uint16_t index)
 {
+#if CONFIG_TONEX_CONTROLLER_ROOM_UI
+    // already mapped, as the rooms are loaded from there by another task
+    uint32_t length = 0;
+    const uint8_t* data = skin_store_get(index, &length);
+
+    if (data == NULL)
+    {
+        return 0;
+    }
+
+    skin_data_map_ptr = data;
+    return length;
+#else
     if (index > MAX_SKIN_IMAGES)
     {
         ESP_LOGW(TAG, "Invalid skin image index: %d", (int)index);
@@ -1330,6 +1345,7 @@ static uint32_t ui_get_skin_image(uint16_t index)
     //ESP_LOG_BUFFER_HEX(TAG, (uint8_t*)skin_data_map_ptr, 32);
 
     return SkinTOC[index].length;
+#endif  //CONFIG_TONEX_CONTROLLER_ROOM_UI
 }
 
 #endif 
@@ -2000,15 +2016,16 @@ void display_task(void *arg)
         // Lock the mutex due to the LVGL APIs are not thread-safe
         if (display_lvgl_lock(pdMS_TO_TICKS(1000))) 
         {
+            // process all waiting UI update messages before drawing. A preset change sends several,
+            // and drawing after each one would delay the last by several frames
+            for (uint8_t loop = 0; (loop < UI_UPDATE_QUEUE_SIZE) && (xQueueReceive(ui_update_queue, (void*)&ui_update, 0) == pdPASS); loop++)
+            {
+                update_ui_element(&ui_update);
+            }
+
             lv_task_handler();
             ui_tick();
 
-            // check for any UI update messages
-            if (xQueueReceive(ui_update_queue, (void*)&ui_update, 0) == pdPASS)
-            {
-                // process it
-                update_ui_element(&ui_update);
-            }
 
             // handle timed toast messages
             if (msgbox_data.active)
@@ -2061,7 +2078,7 @@ void display_init(i2c_master_bus_handle_t bus_handle, SemaphoreHandle_t I2CMutex
     disp_drv = pdisp_drv;
 
     // create queue for UI updates from other threads
-    ui_update_queue = xQueueCreate(20, sizeof(tUIUpdate));
+    ui_update_queue = xQueueCreate(UI_UPDATE_QUEUE_SIZE, sizeof(tUIUpdate));
     if (ui_update_queue == NULL)
     {
         ESP_LOGE(TAG, "Failed to create UI update queue!");
@@ -2088,6 +2105,7 @@ void display_init(i2c_master_bus_handle_t bus_handle, SemaphoreHandle_t I2CMutex
     ui_init();
 
 #if CONFIG_TONEX_CONTROLLER_ROOM_UI
+    skin_store_init();
     ui_room_init();
 #endif
 

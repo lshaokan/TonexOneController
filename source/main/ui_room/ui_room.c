@@ -22,7 +22,6 @@
 #include "sdkconfig.h"
 #include "esp_err.h"
 #include "esp_log.h"
-#include "esp_partition.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lvgl.h"
@@ -35,6 +34,8 @@
 #include "nvs.h"
 #include "src/extra/libs/sjpg/tjpgd.h"
 #include "ui_room.h"
+#include "skin_store.h"
+#include "restart_info.h"
 
 static const char *TAG = "app_ui_room";
 
@@ -46,8 +47,6 @@ LV_FONT_DECLARE(ui_font_room_54);
 LV_FONT_DECLARE(ui_font_room_68);
 
 // the rooms follow the skins in the skins partition. See source/skin_images/rooms
-#define SKIN_PARTITION_TYPE 0x40
-#define SKIN_PARTITION_NAME "skins"
 #define ROOM_FIRST_ENTRY    60
 
 // layout
@@ -108,11 +107,13 @@ LV_FONT_DECLARE(ui_font_room_68);
 #define HOLD_MS             800     // ignore the stored value for this long after sending a new one
 #define LIGHT_PERIOD_MS     33      // how often the light is updated
 #define LIGHT_MAX           32
-#define LIGHT_WARM_MS       1200    // the light comes up after the preset changes
+#define LIGHT_WARM_MS       1200    // the light comes up in a new room
+#define NOTE_MS             120000  // how long the restart message is shown
 #define LIGHT_CYCLE_BEATS   8       // the light rises and falls once in this many beats
-#define SCENE_LEAVE_MS      200     // fade between rooms
-#define SCENE_ARRIVE_MS     500
-#define SCENE_SETTLE_MS     120
+#define SCENE_ARRIVE_MS     250     // a new room fades in
+#define SCENE_SETTLE_MS     120     // wait for the last of several quick preset changes
+#define SCENE_RETRY_MS      1000    // after a picture failed to load
+#define SCENE_ATTEMPTS      3
 #define ROOM_SAVE_MS        2000
 #define SLIDE_MS            320     // the preset name slides in
 #define SLIDE_DISTANCE      60
@@ -126,6 +127,7 @@ LV_FONT_DECLARE(ui_font_room_68);
 
 // loads the pictures. Not urgent, so below everything else
 #define LOADER_STACK_SIZE   4096
+#define LOADER_WORK_SIZE    4096    // for the JPEG decoder
 #define LOADER_PRIORITY     (tskIDLE_PRIORITY + 1)
 
 #define STEP_TOLERANCE      0.05f   // closer than this to a step counts as being on it
@@ -276,7 +278,6 @@ typedef enum
 typedef enum
 {
     SCENE_SHOWN,
-    SCENE_LEAVING,
     SCENE_LOADING,
     SCENE_ARRIVING
 } SceneState;
@@ -284,7 +285,8 @@ typedef enum
 enum LoaderStates
 {
     LOADER_IDLE,
-    LOADER_BUSY,
+    LOADER_BUSY,        // decoding the picture with the light low
+    LOADER_LOW_READY,   // that one can be shown. Decoding the one with the light up
     LOADER_DONE
 };
 
@@ -309,10 +311,10 @@ static uint8_t low_level = 0;
 static uint8_t full_level = 0;
 static SceneState scene_state = SCENE_LOADING;
 static uint32_t state_start;
-static float state_dim = 0.0f;
 static float scene_dim = 0.0f;                  // 0 is black
 static uint8_t shown_picture = PICTURE_NONE;
 static uint8_t has_picture = 0;
+static uint8_t has_light = 0;                    // the picture with the light up is ready as well
 static uint8_t warming = 0;
 static uint32_t warm_start;
 static uint8_t preset_rooms[MAX_SUPPORTED_PRESETS];
@@ -330,6 +332,7 @@ static atomic_uchar loader_state = LOADER_IDLE;
 static atomic_uchar loader_cancel = 0;
 static uint8_t loader_picture;
 static uint8_t loader_result;
+static void* loader_work;
 
 static int preset_number = 0;
 static uint8_t edit_mode = 0;
@@ -500,18 +503,10 @@ static int jpeg_output(JDEC* jd, void* bitmap, JRECT* rect)
 
 static uint8_t decode_jpeg(uint16_t* dest, const uint8_t* data, size_t length)
 {
-    const size_t work_size = 4096;
     JpegContext ctx = {.data = data, .remaining = length, .dest = dest};
     JDEC decoder;
-    void* work = malloc(work_size);
 
-    if (work == NULL)
-    {
-        ESP_LOGE(TAG, "No memory to decode picture");
-        return 0;
-    }
-
-    JRESULT res = jd_prepare(&decoder, jpeg_input, work, work_size, &ctx);
+    JRESULT res = jd_prepare(&decoder, jpeg_input, loader_work, LOADER_WORK_SIZE, &ctx);
     if (res == JDR_OK)
     {
         res = jd_decomp(&decoder, jpeg_output, 0);
@@ -520,7 +515,6 @@ static uint8_t decode_jpeg(uint16_t* dest, const uint8_t* data, size_t length)
     {
         ESP_LOGE(TAG, "Picture decode failed: %d", (int)res);
     }
-    free(work);
     return res == JDR_OK;
 }
 
@@ -534,43 +528,26 @@ static uint8_t decode_jpeg(uint16_t* dest, const uint8_t* data, size_t length)
 *****************************************************************************/
 static uint8_t load_room(uint8_t picture)
 {
-    const esp_partition_t* partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, SKIN_PARTITION_TYPE, SKIN_PARTITION_NAME);
-    uint32_t entry[2];      // offset, length
-    const void* map;
-    esp_partition_mmap_handle_t handle;
-    uint8_t result = 0;
-
-    if ((partition == NULL) || (esp_partition_read(partition, (ROOM_FIRST_ENTRY + picture) * sizeof(entry), entry, sizeof(entry)) != ESP_OK))
-    {
-        ESP_LOGE(TAG, "Could not read skins partition");
-        return 0;
-    }
-
-    // the partition may hold an older set of pictures, without rooms
-    if ((entry[1] <= sizeof(uint32_t)) || (entry[0] > partition->size) || (entry[1] > (partition->size - entry[0])))
-    {
-        ESP_LOGW(TAG, "No picture for room %d", (int)picture);
-        return 0;
-    }
-
-    if (esp_partition_mmap(partition, entry[0], entry[1], ESP_PARTITION_MMAP_DATA, &map, &handle) != ESP_OK)
-    {
-        ESP_LOGE(TAG, "Could not map room %d", (int)picture);
-        return 0;
-    }
-
-    const uint8_t* data = (const uint8_t*)map + sizeof(uint32_t);
-    uint32_t total = entry[1] - sizeof(uint32_t);
+    uint32_t total;
     uint32_t low_length;
-    memcpy(&low_length, map, sizeof(low_length));
+    const uint8_t* data = skin_store_get(ROOM_FIRST_ENTRY + picture, &total);
 
-    if (low_length < total)
+    if (data == NULL)
     {
-        result = decode_jpeg(scene_low, data, low_length) && decode_jpeg(scene_full, data + low_length, total - low_length);
+        return 0;
     }
 
-    esp_partition_munmap(handle);
-    return result;
+    memcpy(&low_length, data, sizeof(low_length));
+    data += sizeof(low_length);
+    total -= sizeof(low_length);
+
+    if ((low_length >= total) || !decode_jpeg(scene_low, data, low_length))
+    {
+        return 0;
+    }
+    atomic_store(&loader_state, LOADER_LOW_READY);
+
+    return decode_jpeg(scene_full, data + low_length, total - low_length);
 }
 
 /****************************************************************************
@@ -707,7 +684,8 @@ static void make_backdrop(uint8_t* dest)
 * DESCRIPTION: Task that loads the rooms, so the screen keeps responding
 * PARAMETERS:  
 * RETURN:      
-* NOTES:       Owns the scene pictures while the state is LOADER_BUSY
+* NOTES:       Owns both scene pictures while the state is LOADER_BUSY, and
+*              the one with the light up while it is LOADER_LOW_READY
 *****************************************************************************/
 static void loader_task(void* arg)
 {
@@ -733,14 +711,16 @@ static void init_scene(void)
     size_t pixels = (size_t)SCREEN_W * SCENE_H;
     scene_low = calloc(pixels * 2, sizeof(uint16_t));
     backdrop = calloc(2, BACKDROP_SIZE);
+    loader_work = malloc(LOADER_WORK_SIZE);
 
-    if ((scene_low == NULL) || (backdrop == NULL) ||
+    if ((scene_low == NULL) || (backdrop == NULL) || (loader_work == NULL) ||
         (xTaskCreatePinnedToCore(loader_task, "Room", LOADER_STACK_SIZE, NULL, LOADER_PRIORITY, &loader_handle, 0) != pdPASS))
     {
         // everything still works, on a plain black background
         ESP_LOGE(TAG, "No memory for the rooms");
         free(scene_low);
         free(backdrop);
+        free(loader_work);
         scene_low = NULL;
         backdrop = NULL;
         return;
@@ -1842,7 +1822,7 @@ static float get_light(void)
         light *= 0.7f + (0.3f * cosf(position * 2.0f * (float)M_PI));
     }
 
-    // the light comes up after the preset changes
+    // the light comes up in a new room
     uint32_t elapsed = lv_tick_elaps(warm_start);
     if (warming)
     {
@@ -2007,7 +1987,7 @@ static void scene_event(lv_event_t* e)
 
 /****************************************************************************
 * NAME:        
-* DESCRIPTION: Fade out, load and fade in when another picture is wanted
+* DESCRIPTION: Load and fade in when another picture is wanted
 * PARAMETERS:  
 * RETURN:      
 * NOTES:       
@@ -2020,95 +2000,112 @@ static void start_loader(uint8_t picture)
     xTaskNotifyGive(loader_handle);
 }
 
-static void set_scene_state(SceneState state)
+static void finish_picture(void)
 {
-    scene_state = state;
-    state_start = lv_tick_get();
-    state_dim = scene_dim;
+    // the picture with the light up arrives a little later
+    if ((atomic_load(&loader_state) == LOADER_DONE) && (loader_picture == shown_picture) && has_picture && !has_light)
+    {
+        atomic_store(&loader_state, LOADER_IDLE);
+
+        if (loader_result)
+        {
+            uint8_t* last = backdrop;
+            backdrop = backdrop_next;
+            backdrop_next = last;
+            lv_obj_invalidate(page_backdrop);
+
+            has_light = 1;
+            start_warming();
+        }
+    }
 }
 
 static void update_scene(void)
 {
     static uint8_t last_wanted = PICTURE_NONE;
     static uint32_t wanted_start;
+    static uint8_t attempts;
     uint8_t wanted = get_wanted_picture();
-    uint32_t elapsed = lv_tick_elaps(state_start);
 
     if (wanted != last_wanted)
     {
         last_wanted = wanted;
         wanted_start = lv_tick_get();
+        attempts = 0;
     }
 
-    switch (scene_state)
+    if (scene_state != SCENE_LOADING)
     {
-        case SCENE_SHOWN:       // fallthrough
-        case SCENE_ARRIVING:
+        finish_picture();
+
+        if (wanted == shown_picture)
         {
-            if (wanted != shown_picture)
+            if (scene_state == SCENE_ARRIVING)
             {
-                set_scene_state(SCENE_LEAVING);
-            }
-            else if (scene_state == SCENE_ARRIVING)
-            {
-                scene_dim = LV_MIN(state_dim + ((float)elapsed / SCENE_ARRIVE_MS), 1.0f);
+                scene_dim = LV_MIN((float)lv_tick_elaps(state_start) / SCENE_ARRIVE_MS, 1.0f);
                 if (scene_dim >= 1.0f)
                 {
                     scene_state = SCENE_SHOWN;
                 }
             }
-        } break;
+            return;
+        }
 
-        case SCENE_LEAVING:
+        // the user may be stepping through the presets, so keep this picture until the last one.
+        // Redrawing all of it for every step would slow down the preset name
+        if (lv_tick_elaps(wanted_start) < SCENE_SETTLE_MS)
         {
-            if (wanted == shown_picture)
-            {
-                set_scene_state(SCENE_ARRIVING);
-                break;
-            }
+            return;
+        }
 
-            scene_dim = LV_MAX(state_dim - ((float)elapsed / SCENE_LEAVE_MS), 0.0f);
-            if (scene_dim <= 0.0f)
-            {
-                shown_picture = PICTURE_NONE;
-                set_scene_state(SCENE_LOADING);
-            }
-        } break;
-
-        case SCENE_LOADING:
-        {
-            uint8_t state = atomic_load(&loader_state);
-
-            if (state == LOADER_BUSY)
-            {
-                if (loader_picture != wanted)
-                {
-                    atomic_store(&loader_cancel, 1);
-                }
-            }
-            else if ((state == LOADER_DONE) && (loader_picture == wanted) && !atomic_load(&loader_cancel))
-            {
-                atomic_store(&loader_state, LOADER_IDLE);
-                shown_picture = wanted;
-                has_picture = loader_result;
-
-                if (has_picture)
-                {
-                    uint8_t* last = backdrop;
-                    backdrop = backdrop_next;
-                    backdrop_next = last;
-                    lv_obj_invalidate(page_backdrop);
-                }
-                set_scene_state(SCENE_ARRIVING);
-                start_warming();
-            }
-            else if (lv_tick_elaps(wanted_start) >= SCENE_SETTLE_MS)
-            {
-                // the user may be stepping through the presets, so only load the last one
-                start_loader(wanted);
-            }
-        } break;
+        shown_picture = PICTURE_NONE;
+        scene_dim = 0.0f;
+        scene_state = SCENE_LOADING;
     }
+
+    uint8_t state = atomic_load(&loader_state);
+    uint8_t is_wanted = (loader_picture == wanted) && !atomic_load(&loader_cancel);
+
+    if ((state == LOADER_BUSY) || (state == LOADER_LOW_READY))
+    {
+        if (!is_wanted)
+        {
+            // it stops soon, and is then started again
+            atomic_store(&loader_cancel, 1);
+            return;
+        }
+        if (state == LOADER_BUSY)
+        {
+            return;
+        }
+    }
+    else if ((state != LOADER_DONE) || !is_wanted)
+    {
+        if (lv_tick_elaps(wanted_start) >= SCENE_SETTLE_MS)
+        {
+            attempts++;
+            start_loader(wanted);
+        }
+        return;
+    }
+    else if (!loader_result && (attempts < SCENE_ATTEMPTS))
+    {
+        // try again in a moment
+        if (lv_tick_elaps(wanted_start) >= (attempts * SCENE_RETRY_MS))
+        {
+            attempts++;
+            start_loader(wanted);
+        }
+        return;
+    }
+
+    // ready to show
+    shown_picture = wanted;
+    has_picture = (state == LOADER_LOW_READY) || loader_result;
+    has_light = 0;
+    state_start = lv_tick_get();
+    scene_state = SCENE_ARRIVING;
+    finish_picture();
 }
 
 // Skins have see-through edges, so find where the amp or pedal really touches the floor
@@ -2201,7 +2198,7 @@ static void light_timer_cb(lv_timer_t* timer)
 
     float dim = has_picture ? (scene_dim * LIGHT_MAX) : 0.0f;
     uint8_t total = (uint8_t)lroundf(dim);
-    uint8_t full = (uint8_t)lroundf(dim * get_light());
+    uint8_t full = has_light ? (uint8_t)lroundf(dim * get_light()) : 0;
 
     if (total != (low_level + full_level))
     {
@@ -2313,6 +2310,30 @@ static void style_header_label(lv_obj_t* label)
     lv_obj_set_width(label, LV_SIZE_CONTENT);
     lv_obj_set_style_text_font(label, &ui_font_room_26, 0);
     lv_obj_set_style_text_color(label, COL_TEXT_DIM, 0);
+}
+
+static void note_event(lv_event_t* e)
+{
+    lv_obj_del_async(lv_event_get_current_target(e));
+}
+
+// Tells the user why the controller restarted, if that was unexpected. Tap to hide
+static void init_restart_note(lv_obj_t* parent)
+{
+    const char* text = restart_info_get_text();
+
+    if (text != NULL)
+    {
+        lv_obj_t* note = make_button(parent, 0, SCENE_H - 100, SCREEN_W, 100, LV_OPA_80);
+        lv_obj_set_style_bg_color(note, COL_BLACK, 0);
+
+        lv_obj_t* label = make_label(note, &ui_font_room_22, COL_LIGHT, text);
+        lv_obj_set_width(label, SCREEN_W - 48);
+        lv_obj_align(label, LV_ALIGN_LEFT_MID, 24, 0);
+
+        lv_obj_add_event_cb(note, note_event, LV_EVENT_SHORT_CLICKED, NULL);
+        lv_obj_del_delayed(note, NOTE_MS);
+    }
 }
 
 static void init_main_screen(void)
@@ -2438,6 +2459,8 @@ static void init_main_screen(void)
         lv_obj_add_event_cb(tile->btn, tile_event, LV_EVENT_SHORT_CLICKED, (void*)(uintptr_t)i);
         lv_obj_add_event_cb(tile->btn, tile_event, LV_EVENT_LONG_PRESSED, (void*)(uintptr_t)i);
     }
+
+    init_restart_note(parent);
 
     // edit mode bar, covers the tiles
     edit_panel = make_box(parent, 0, SCREEN_H - TILES_H, SCREEN_W, TILES_H);
@@ -2695,10 +2718,9 @@ void ui_room_set_preset_text(const char* text)
 
         if (new_number != preset_number)
         {
-            // the name slides in from the side of the button pressed, and the light comes up again
+            // the name slides in from the side of the button pressed
             slide_name((new_number > preset_number) ? 1 : -1);
             preset_number = new_number;
-            start_warming();
         }
     }
     set_hidden(preset_number_label, lv_label_get_text(preset_number_label)[0] == 0);

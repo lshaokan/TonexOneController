@@ -50,6 +50,7 @@ limitations under the License.
 #include "usb_valeton_gp5.h"
 #include "usb_midi_device.h"
 #include "control.h"
+#include "restart_info.h"
 #include "task_priorities.h"
 #include "display.h"
 
@@ -396,6 +397,7 @@ void class_driver_task(void *arg)
                     // to reconnect reliably when the modeller is plugged back in.
                     ESP_LOGW(TAG, "Modeller disconnected, restarting controller");
                     control_set_usb_status(0);
+                    restart_info_pedal_lost();
                     vTaskDelay(pdMS_TO_TICKS(250));
                     esp_restart();
 #endif

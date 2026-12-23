@@ -73,6 +73,9 @@ static const uint8_t ToneOnePresetByteMarker[] = {0xB9, 0x04, 0xB9, 0x02, 0xBC, 
 
 #define MAX_INPUT_BUFFERS                           3
 
+// how long to wait for the pedal to answer when connecting, before asking again
+#define CONNECT_RETRY_MS                            3000
+
 #define MAX_STATE_DATA                              512
 
 // credit to https://github.com/vit3k/tonex_controller for some of the below details and implementation
@@ -173,6 +176,7 @@ static char preset_name[TONEX_ONE_RESP_OFFSET_PRESET_NAME_LEN + 1];
 static uint8_t* TxBuffer;
 static uint8_t* FramedBuffer;
 static QueueHandle_t input_queue;
+static TickType_t connect_start = 0;
 static uint8_t boot_init_needed = 0;
 static uint8_t boot_global_request = 0;
 static uint8_t boot_preset_request = 0;
@@ -1427,6 +1431,7 @@ static esp_err_t usb_tonex_one_process_single_message(uint8_t* data, uint16_t le
                     // get current state
                     usb_tonex_one_request_state();
                     TonexData->TonexState = COMMS_STATE_GET_STATE;
+                    connect_start = xTaskGetTickCount();
 
                     // flag that we need to do the boot init procedure
                     boot_init_needed = 1;
@@ -1484,6 +1489,7 @@ void usb_tonex_one_handle(class_driver_t* driver_obj)
             if (usb_tonex_one_hello() == ESP_OK)
             {
                 TonexData->TonexState = COMMS_STATE_HELLO;
+                connect_start = xTaskGetTickCount();
             }
             else
             {
@@ -1493,7 +1499,13 @@ void usb_tonex_one_handle(class_driver_t* driver_obj)
 
         case COMMS_STATE_HELLO:
         {
-            // waiting for response to arrive
+            // waiting for response to arrive. The pedal may miss the request if it is still
+            // starting, or busy after this controller restarted
+            if ((xTaskGetTickCount() - connect_start) >= pdMS_TO_TICKS(CONNECT_RETRY_MS))
+            {
+                ESP_LOGW(TAG, "No answer to Hello, trying again");
+                TonexData->TonexState = COMMS_STATE_IDLE;
+            }
         } break;
 
         case COMMS_STATE_READY:
@@ -1643,6 +1655,11 @@ void usb_tonex_one_handle(class_driver_t* driver_obj)
         case COMMS_STATE_GET_STATE:
         {
             // waiting for state data
+            if ((xTaskGetTickCount() - connect_start) >= pdMS_TO_TICKS(CONNECT_RETRY_MS))
+            {
+                ESP_LOGW(TAG, "No state data, trying again");
+                TonexData->TonexState = COMMS_STATE_IDLE;
+            }
         } break;
     }
 
